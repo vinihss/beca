@@ -5,7 +5,7 @@
 ## Project
 - **beca**: UI shell for **Hyprland/Wayland** (Rust + [Slint](https://slint.rs/), **Lua** scripts). Single CLI, multi-module, runtime config/themes (XDG), no recompile to tweak theme/params.
 - North star: `beca mod <module>:<action>` · config `$XDG_CONFIG_HOME/beca/config.toml` · themes `themes/*.toml` · scripts `scripts/*.lua`. See `docs/architecture.md` and `docs/schema/`.
-- **Workspace:** `crates/beca-cli` (bin `beca`), `crates/beca-daemon` (IPC + handlers), `crates/beca-process`, `crates/beca-bar`, `crates/beca-launcher`, `crates/beca-voice`, `crates/beca-core` (config/theme + Lua runtime), `crates/beca-apps` (.desktop), `crates/beca-ui` (Slint kit), `crates/beca-layer-shell` (Wayland surfaces), `crates/beca-widgets` (shared bar widget providers/actions). `mlua` = **lua54** (vendored).
+- **Workspace:** `crates/beca-cli` (bin `beca`), `crates/beca-daemon` (IPC + handlers), `crates/beca-process`, `crates/beca-bar`, `crates/beca-launcher`, `crates/beca-voice`, `crates/beca-ai` (prompt + histórico), `crates/beca-core` (config/theme + Lua runtime), `crates/beca-apps` (.desktop), `crates/beca-ui` (Slint kit), `crates/beca-layer-shell` (Wayland surfaces), `crates/beca-widgets` (shared bar widget providers/actions). `mlua` = **lua54** (vendored).
 
 ## Commands
 - `cargo run -p beca-cli -- --help` / `beca mod --help`
@@ -26,6 +26,7 @@
 - **`crates/beca-bar`**: `show.rs` (window fallback), `hyprland.rs` (geometry). Widget readers/actions now live in `beca-widgets`.
 - **`crates/beca-launcher`**: resident launcher server, Lua bridge and UI wiring.
 - **`crates/beca-voice`**: voice sessions, quick/converse, transcribe and resident server.
+- **`crates/beca-ai`**: prompt inferior + sidebar esquerda de histórico, sessões persistentes e cliente SSE do agente.
 - **`crates/beca-core`**: `config.rs` (XDG/paths/load/merge), `bar.rs` (`BarProperties`, shared by both bar renderers), `theme.rs`, `error.rs`, `lua.rs`+`lua/{runtime,bridge,runner}.rs` (`beca.*` API, XDG scripts + fallback, `on_load`/`on_unload` hooks).
 - **`crates/beca-apps`**: `desktop_entry.rs` + `indexer.rs` (discovery/launch `.desktop`).
 - **`crates/beca-ui`**: `ui/` (kit: `Theme` in-out, `SearchWindow`, `VoiceCaptureWindow`, `bar/`, `voice/`, `components/`), `src/{lib,ui_loader,theme}.rs` + `src/voice/` (capture/transcribe/quick/streaming/view).

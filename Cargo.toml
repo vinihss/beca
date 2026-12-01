@@ -1,18 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/beca-ai",
+    "crates/beca-apps",
     "crates/beca-bar",
     "crates/beca-cli",
     "crates/beca-core",
     "crates/beca-daemon",
-    "crates/beca-process",
-    "crates/beca-voice",
     "crates/beca-launcher",
-    "crates/beca-apps",
+    "crates/beca-layer-shell",
+    "crates/beca-panel",
+    "crates/beca-process",
     "crates/beca-ui",
     "crates/beca-ui-catalog",
-    "crates/beca-panel",
-    "crates/beca-layer-shell",
+    "crates/beca-voice",
     "crates/beca-widgets",
 ]
 
@@ -37,27 +38,40 @@ dirs = "5"
 ureq = "2"
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 
-[profile.release]
-# Dev-fast release: much quicker to build; thin LTO keeps most of the perf.
-# For final packaging (e.g. install): 
-#   cargo build --release --config profile.release.lto=full --config profile.release.codegen-units=1
-codegen-units = 16
-lto = "thin"
+# ============================================================
+# DEVELOPMENT PROFILE
+# ============================================================
 
 [profile.dev]
-# Workspace code keeps opt-level 1 for interactive Slint; dependencies stay unoptimized.
-opt-level = 1
-debug = "line-tables-only"
+opt-level = 0
+debug = 1
 incremental = true
 
-[profile.dev.package."*"]
+# ============================================================
+# TEST PROFILE
+# ============================================================
+
+[profile.test]
 opt-level = 0
-debug = false
+debug = 1
+incremental = true
 
-# Full debug info on demand: cargo build --profile debugging -p beca-cli
-[profile.debugging]
-inherits = "dev"
-debug = true
+# ============================================================
+# RELEASE PROFILE
+# ============================================================
 
-[profile.debugging.package."*"]
-debug = 2
+[profile.release]
+opt-level = 3
+debug = 0
+incremental = false
+codegen-units = 16
+lto = false
+
+# ============================================================
+# OPTIMIZED RELEASE PROFILE
+# ============================================================
+
+[profile.release-lto]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

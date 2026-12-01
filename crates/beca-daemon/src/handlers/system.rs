@@ -53,6 +53,7 @@ pub fn config_reload() -> Value {
                     let _ = Command::new("kill").arg(pid.to_string()).status();
                 }
                 st.bars.remove(&key);
+                st.bar_spawned_at.remove(&key);
             }
         }
         running
@@ -71,7 +72,10 @@ pub fn config_reload() -> Value {
         };
         match control::spawn_local_mod(target, &[]) {
             Ok(pid) => {
-                state().lock().unwrap().bars.insert(position.clone(), pid);
+                let mut st = state().lock().unwrap();
+                st.bars.insert(position.clone(), pid);
+                st.bar_spawned_at
+                    .insert(position.clone(), std::time::Instant::now());
                 restarted_bars.push(position);
             }
             Err(error) => bar_errors.push(format!("{position}: {error}")),

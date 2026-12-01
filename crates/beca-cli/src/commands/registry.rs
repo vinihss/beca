@@ -1,6 +1,7 @@
 /// Descriptions used by `beca mod list`.
 pub fn list_modules() -> Vec<(&'static str, &'static str)> {
     vec![
+        ("ai", "AI prompt with persistent conversation sidebar"),
         ("alert", "One-shot layer-shell alert overlay"),
         ("bar", "Status bar (top/bottom) with widgets and layout"),
         ("launcher", "Application launcher overlay"),
@@ -14,6 +15,24 @@ pub fn list_modules() -> Vec<(&'static str, &'static str)> {
 /// Help text used by `beca mod <module>:info`.
 pub fn module_info(name: &str) -> Option<String> {
     match name {
+        "ai" => Some(
+            "module: ai\n\
+             description: AI prompt (bottom) with persistent conversation sidebar (left)\n\
+             config: [modules.ai] url/model/system_prompt/max_messages/prompt_height/sidebar_width/margin\n\
+             actions:\n\
+               show                Show prompt and history\n\
+               toggle              Show/hide prompt and history\n\
+               hide                Hide prompt and history\n\
+               new-session         Archive current session and start a new one\n\
+               cancel              Cancel streaming response\n\
+               status              Resident status\n\
+               serve               Run AI resident server\n\
+               stop|quit           Stop AI resident\n\
+             shortcut: SUPER+A (Hyprland bind -> `beca mod ai:toggle`)\n\
+             state: $XDG_STATE_HOME/beca/ai/session.json\n\
+             info                Show this info"
+                .to_string(),
+        ),
         "alert" => Some(
             "module: alert\n\
              description: One-shot informational overlay (AlertWindow on a layer shell)\n\

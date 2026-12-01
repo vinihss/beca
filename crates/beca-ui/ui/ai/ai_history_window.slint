@@ -1,0 +1,174 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { AiMessage } from "ai_types.slint";
+
+export component AiHistoryWindow inherits Window {
+    title: "beca";
+    width: 380px;
+    height: 700px;
+    background: transparent;
+    no-frame: true;
+
+    in-out property <[AiMessage]> messages: [];
+    in-out property <string> session-id: "";
+    in-out property <bool> busy: false;
+
+    callback new_session_requested();
+    callback close_requested();
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 6px;
+
+        Rectangle {
+            height: 56px;
+            background: Theme.card-bg.with-alpha(0.85);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.card-border;
+
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+
+                    Text {
+                        text: "Histórico — IA";
+                        color: Theme.text-strong;
+                        font-size: 15px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.session-id;
+                        color: Theme.text-strong.with-alpha(0.65);
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    width: 100px;
+                    height: 32px;
+                    horizontal-stretch: 0;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    background: new-session-touch.has-hover ? Theme.surface-alt : Theme.surface;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Nova sessão";
+                        color: Theme.text-main;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    new-session-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.new_session_requested(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    horizontal-stretch: 0;
+                    border-radius: 16px;
+                    background: close-touch.has-hover ? Theme.surface-alt : transparent;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "×";
+                        color: Theme.text-main;
+                        font-size: 18px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    close-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.close_requested(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.card-bg.with-alpha(0.85);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.card-border;
+
+            if root.messages.length == 0 : Text {
+                text: "Nenhuma conversa nesta sessão.";
+                color: Theme.text-strong.with-alpha(0.65);
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.messages.length > 0 : ScrollView {
+                width: 100%;
+                height: 100%;
+                content-height: max(0px, root.messages.length * 92px);
+
+                for message[idx] in root.messages : Rectangle {
+                    y: idx * 92px;
+                    height: 92px;
+                    width: parent.width;
+
+                    Rectangle {
+                        x: 6px;
+                        y: 3px;
+                        width: parent.width - 12px;
+                        height: 86px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: message.streaming ? Theme.accent : Theme.card-border;
+                        background: message.streaming
+                            ? Theme.accent.with-alpha(root.busy ? 0.20 : 0.12)
+                            : Theme.surface-alt;
+
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 4px;
+
+                            Text {
+                                text: message.role == "user" ? "Você:" : "Agente:";
+                                color: message.role == "user"
+                                    ? Theme.accent
+                                    : (message.streaming ? Theme.accent : Theme.text-strong);
+                                font-size: 12px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: message.content;
+                                color: message.streaming && root.busy
+                                    ? Theme.m3-on-primary-container
+                                    : Theme.text-main;
+                                font-size: 13px;
+                                vertical-stretch: 1;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

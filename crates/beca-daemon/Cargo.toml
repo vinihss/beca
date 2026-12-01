@@ -8,6 +8,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 beca-core = { path = "../beca-core" }
+beca-ai = { path = "../beca-ai" }
 beca-ui = { path = "../beca-ui" }
 beca-apps = { path = "../beca-apps" }
 beca-voice = { path = "../beca-voice" }

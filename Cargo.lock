@@ -370,6 +370,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "beca-ai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "beca-core",
+ "beca-layer-shell",
+ "beca-ui",
+ "chrono",
+ "serde",
+ "serde_json",
+ "slint",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "beca-apps"
 version = "0.1.0"
 dependencies = [
@@ -395,6 +411,7 @@ name = "beca-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "beca-ai",
  "beca-bar",
  "beca-core",
  "beca-daemon",
@@ -428,6 +445,7 @@ name = "beca-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "beca-ai",
  "beca-apps",
  "beca-core",
  "beca-process",
@@ -802,6 +820,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link",
 ]

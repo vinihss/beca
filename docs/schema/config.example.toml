@@ -36,6 +36,18 @@ status_transcribing = "Transcribing..."
 status_responding = "Thinking..."
 status_speaking = "Speaking..."
 
+[modules.ai]
+# AI prompt (bottom) + persistent conversation sidebar (left)
+enabled = true
+url = "http://127.0.0.1:8787"                # OpenAI-compatible endpoint
+model = "openrouter/openrouter/free"
+system_prompt = ""
+max_messages = 40
+prompt_height = 72
+sidebar_width = 380
+margin = 12
+# Session state: $XDG_STATE_HOME/beca/ai/session.json
+
 # [modules.launcher]
 # enabled = true
 

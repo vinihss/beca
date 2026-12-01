@@ -1,0 +1,71 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component AiPromptWindow inherits Window {
+    title: "beca";
+    width: 900px;
+    height: 72px;
+    background: transparent;
+    no-frame: true;
+
+    in-out property <string> query: "";
+    in-out property <bool> busy: false;
+
+    callback submit(string);
+    callback cancel_requested();
+
+    forward-focus: prompt-input;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.card-bg.with-alpha(0.85);
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.card-border;
+
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 8px;
+
+            prompt-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Fale com o agente...";
+                text <=> root.query;
+                accepted(text) => {
+                    if (text != "") {
+                        root.submit(text);
+                        root.query = "";
+                    }
+                }
+            }
+
+            if root.busy : Rectangle {
+                width: 36px;
+                height: 36px;
+                horizontal-stretch: 0;
+                border-radius: 18px;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                background: Theme.m3-secondary-container;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "■";
+                    font-size: 14px;
+                    color: Theme.m3-on-secondary-container;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.cancel_requested(); }
+                }
+            }
+        }
+    }
+}

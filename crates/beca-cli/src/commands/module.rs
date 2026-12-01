@@ -19,7 +19,7 @@ pub fn execute(target: &str, local: bool, args: &[String]) -> Result<()> {
             println!("{info}");
             return Ok(());
         }
-        bail!("unknown module: {module} (available: alert, bar, launcher, voice)");
+        bail!("unknown module: {module} (available: ai, alert, bar, launcher, voice)");
     }
 
     let no_daemon = local || std::env::var_os("BECA_NO_DAEMON").is_some();
@@ -38,6 +38,7 @@ pub fn execute(target: &str, local: bool, args: &[String]) -> Result<()> {
 /// Dispatches a module action locally, bypassing the daemon.
 fn dispatch(module: &str, action: &str, args: &[String]) -> Result<()> {
     match module {
+        "ai" => beca_ai::dispatch(action, args),
         "alert" => alert::dispatch(action, args),
         "launcher" | "apps" => match action {
             "show" => beca_launcher::show(),
@@ -50,6 +51,6 @@ fn dispatch(module: &str, action: &str, args: &[String]) -> Result<()> {
         },
         "bar" => bar::dispatch(action, args),
         "voice" => beca_voice::dispatch(action, args),
-        other => bail!("unknown module: {other} (available: alert, bar, launcher, voice)"),
+        other => bail!("unknown module: {other} (available: ai, alert, bar, launcher, voice)"),
     }
 }

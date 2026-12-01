@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod bar;
 pub mod launcher;
 pub mod system;
@@ -26,6 +27,9 @@ pub fn handle_request(req: Request) -> Value {
 pub fn handle_mod_request(target: &str, args: &[String]) -> Value {
     if target == "voice:transcribe" {
         return voice::transcribe(args);
+    }
+    if let Some(response) = ai::handle(target, args) {
+        return response;
     }
     if let Some(response) = voice::handle(target, args) {
         return response;

@@ -1,3 +1,4 @@
+mod ai;
 mod alert;
 mod bar;
 mod launcher;
@@ -6,6 +7,7 @@ mod platform;
 mod quick;
 mod voice;
 
+pub use ai::{AiSurfaceKind, AiSurfaceOptions, run_ai_surfaces};
 pub use alert::{AlertOptions, run_alert};
 pub use bar::{BarPosition, run_bar};
 pub use launcher::{LauncherAction, run_launcher, run_launcher_with_nav};

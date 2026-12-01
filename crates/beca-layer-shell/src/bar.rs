@@ -111,6 +111,7 @@ pub fn run_bar(
 
     loop {
         slint::platform::update_timers_and_animations();
+        crate::platform::drain_pending_closures();
         state.maybe_render_all(&qh);
         if state.exit {
             break;

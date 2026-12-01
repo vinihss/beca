@@ -124,6 +124,7 @@ pub struct ShellConfig {}
 #[derive(Default)]
 pub struct ModulesConfig {
     pub voice: VoiceModuleConfig,
+    pub ai: AiModuleConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -323,6 +324,34 @@ impl Default for VoiceModuleConfig {
             llm_url: "http://127.0.0.1:8787".into(),
             llm_model: "openrouter/openrouter/free".into(),
             ui: VoiceUiConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiModuleConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub model: String,
+    pub system_prompt: String,
+    pub max_messages: usize,
+    pub prompt_height: u32,
+    pub sidebar_width: u32,
+    pub margin: u32,
+}
+
+impl Default for AiModuleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "http://127.0.0.1:8787".into(),
+            model: "openrouter/openrouter/free".into(),
+            system_prompt: String::new(),
+            max_messages: 40,
+            prompt_height: 72,
+            sidebar_width: 380,
+            margin: 12,
         }
     }
 }
