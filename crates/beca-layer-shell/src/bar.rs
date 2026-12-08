@@ -516,6 +516,7 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_show_cpu(visible),
             WidgetId::Memory => self.bar.set_show_memory(visible),
             WidgetId::Disk => self.bar.set_show_disk(visible),
+            WidgetId::Package => todo!(),
         }
     }
 
@@ -532,6 +533,7 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_cpu_section(section.into()),
             WidgetId::Memory => self.bar.set_memory_section(section.into()),
             WidgetId::Disk => self.bar.set_disk_section(section.into()),
+            WidgetId::Package => todo!(),
         }
     }
 
@@ -546,6 +548,7 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_cpu_text(text.into()),
             WidgetId::Memory => self.bar.set_memory_text(text.into()),
             WidgetId::Disk => self.bar.set_disk_text(text.into()),
+            WidgetId::Package => todo!(),
             WidgetId::Launcher | WidgetId::Conversation => {}
         }
     }

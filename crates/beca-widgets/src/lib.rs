@@ -27,6 +27,7 @@ pub enum WidgetId {
     Cpu,
     Memory,
     Disk,
+    Package,
 }
 
 impl WidgetId {
@@ -58,6 +59,7 @@ impl WidgetId {
             Self::Cpu => 8,
             Self::Memory => 9,
             Self::Disk => 10,
+            Self::Package => 11,
         }
     }
 
@@ -79,6 +81,7 @@ impl WidgetId {
             "cpu" => Some(Self::Cpu),
             "memory" | "mem" | "ram" => Some(Self::Memory),
             "disk" | "storage" | "fs" => Some(Self::Disk),
+            "package" => Some(Self::Package),
             _ => None,
         }
     }
@@ -97,6 +100,7 @@ impl WidgetId {
             Self::Cpu => "cpu",
             Self::Memory => "memory",
             Self::Disk => "disk",
+            Self::Package => "package",
         }
     }
 }
