@@ -524,7 +524,7 @@ fn run_ui(
     let _pump_keep = pump;
     // _osd_hide_timer_cb is cloned into closure; keep container alive
     let _osd_keep = osd_hide_timer;
-    slint::run_event_loop().map_err(|e| anyhow::anyhow!(e.to_string()))
+    beca_ui::ui_loader::run_event_loop().map_err(|e| anyhow::anyhow!(e))
 }
 
 fn refresh_stack(stack: &NotificationStackWindow, state: &NotifyState) {
