@@ -749,12 +749,14 @@ impl WidgetController {
                 let target = volume_target(id)?;
                 adjust_volume(target, up);
                 let info = read_volume(target);
+                show_volume_osd(id, &info);
                 Some(WidgetUpdate::volume(id, info))
             }
             WidgetAction::VolumeMute { id } => {
                 let target = volume_target(id)?;
                 toggle_volume_mute(target);
                 let info = read_volume(target);
+                show_volume_osd(id, &info);
                 Some(WidgetUpdate::volume(id, info))
             }
             WidgetAction::Alerts => {
@@ -785,6 +787,39 @@ fn volume_target(id: WidgetId) -> Option<&'static str> {
         WidgetId::VolumeIn => Some("@DEFAULT_AUDIO_SOURCE@"),
         _ => None,
     }
+}
+
+fn show_volume_osd(id: WidgetId, info: &VolumeInfo) {
+    let kind = match id {
+        WidgetId::VolumeOut => "volume",
+        WidgetId::VolumeIn => "mic",
+        _ => return,
+    };
+    let value = info
+        .text
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f32>()
+        .unwrap_or(0.0)
+        .clamp(0.0, 150.0) as i32;
+    let exe = std::env::current_exe().unwrap_or_else(|_| "beca".into());
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "mod",
+        "osd:show",
+        "--kind",
+        kind,
+        "--value",
+        &value.to_string(),
+    ]);
+    if info.muted {
+        cmd.arg("--muted");
+    }
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn conversation_active(slot: &Mutex<Option<Child>>) -> bool {
