@@ -2,15 +2,18 @@ pub mod bar;
 pub mod config;
 pub mod error;
 pub mod lua;
+pub mod notify;
 pub mod theme;
 
 pub use bar::BarProperties;
 pub use config::{
     BecaPaths, Config, CoreConfig, DEFAULT_CONFIG_TOML, DEFAULT_THEME_TOML, ModulesConfig,
-    Resolved, ShellConfig, VoiceMode, VoiceModuleConfig, VoiceUiConfig, apply_env, ensure_defaults,
-    ensure_defaults_with_paths, load, load_config, load_config_from, load_with_paths,
+    NotificationsConfig, OsdConfig, Resolved, ShellConfig, VoiceMode, VoiceModuleConfig,
+    VoiceUiConfig, apply_env, ensure_defaults, ensure_defaults_with_paths, load, load_config,
+    load_config_from, load_with_paths,
 };
 pub use error::BecaError;
+pub use notify::{NotificationAction, NotificationItem, NotificationUrgency, OsdPayload};
 pub use theme::{Theme, ThemeColors, ThemeMeta, ThemeMetrics, load_theme, load_theme_from};
 
 #[cfg(test)]

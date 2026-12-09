@@ -17,5 +17,6 @@ beca-process = { path = "../beca-process" }
 beca-daemon = { path = "../beca-daemon" }
 beca-bar = { path = "../beca-bar" }
 beca-launcher = { path = "../beca-launcher" }
+beca-notify = { path = "../beca-notify" }
 beca-voice = { path = "../beca-voice" }
 beca-layer-shell = { path = "../beca-layer-shell" }

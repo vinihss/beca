@@ -40,6 +40,10 @@ pub fn ai_ctl_path() -> PathBuf {
     beca_ai::control_socket_path()
 }
 
+pub fn notify_ctl_path() -> PathBuf {
+    beca_notify::control_socket_path()
+}
+
 fn send_control(path: &PathBuf, cmd: &str) -> Result<(), String> {
     let mut stream = UnixStream::connect(path).map_err(|error| error.to_string())?;
     writeln!(stream, "{cmd}").map_err(|error| error.to_string())?;
@@ -56,6 +60,21 @@ pub fn send_voice_control(cmd: &str) -> Result<(), String> {
 
 pub fn send_ai_control(cmd: &str) -> Result<(), String> {
     send_control(&ai_ctl_path(), cmd)
+}
+
+pub fn send_notify_control(cmd: &str) -> Result<(), String> {
+    send_control(&notify_ctl_path(), cmd)
+}
+
+pub fn send_notify_json(value: &serde_json::Value) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(notify_ctl_path()).map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut stream, value).map_err(|error| error.to_string())?;
+    stream.write_all(b"\n").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut line).map_err(|error| error.to_string())?;
+    serde_json::from_str(line.trim()).map_err(|error| error.to_string())
 }
 
 fn ctl_alive(path: &PathBuf) -> bool {
@@ -81,6 +100,10 @@ pub fn voice_ctl_alive() -> bool {
 
 pub fn ai_ctl_alive() -> bool {
     ctl_alive(&ai_ctl_path())
+}
+
+pub fn notify_ctl_alive() -> bool {
+    ctl_alive(&notify_ctl_path())
 }
 
 pub fn launcher_status_inner() -> Value {
@@ -123,6 +146,21 @@ pub fn ai_status_inner() -> Value {
     }
     drop(st);
     if ai_ctl_alive() {
+        return json!({"running": true, "resident": true, "pid": null});
+    }
+    json!({"running": false, "resident": false})
+}
+
+pub fn notify_status_inner() -> Value {
+    let mut st = state().lock().unwrap();
+    if let Some(pid) = st.notify_pid {
+        if is_pid_alive(pid) && notify_ctl_path().exists() {
+            return json!({"running": true, "pid": pid, "resident": true});
+        }
+        st.notify_pid = None;
+    }
+    drop(st);
+    if notify_ctl_alive() {
         return json!({"running": true, "resident": true, "pid": null});
     }
     json!({"running": false, "resident": false})
@@ -193,6 +231,38 @@ pub fn ensure_resident_ai() -> Result<u32, String> {
         return Err("resident AI started but control socket not ready".to_string());
     }
     state().lock().unwrap().ai_pid = Some(pid);
+    Ok(pid)
+}
+
+/// Returns the resident notify overlays pid, starting it when needed.
+pub fn ensure_resident_notify() -> Result<u32, String> {
+    {
+        let mut st = state().lock().unwrap();
+        if let Some(pid) = st.notify_pid {
+            if is_pid_alive(pid) && notify_ctl_alive() {
+                return Ok(pid);
+            }
+            st.notify_pid = None;
+        }
+    }
+
+    if notify_ctl_alive() {
+        return Ok(0);
+    }
+    let _ = std::fs::remove_file(notify_ctl_path());
+    let pid = spawn_local_mod("notify:serve", &[])?;
+
+    let ctl = notify_ctl_path();
+    for _ in 0..100 {
+        if ctl.exists() && UnixStream::connect(&ctl).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if UnixStream::connect(&ctl).is_err() {
+        return Err("resident notify started but control socket not ready".to_string());
+    }
+    state().lock().unwrap().notify_pid = Some(pid);
     Ok(pid)
 }
 

@@ -13,3 +13,6 @@ beca-ui = { path = "../beca-ui" }
 beca-apps = { path = "../beca-apps" }
 beca-voice = { path = "../beca-voice" }
 beca-process = { path = "../beca-process" }
+beca-notify = { path = "../beca-notify" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+zbus = { version = "4", default-features = false, features = ["tokio"] }

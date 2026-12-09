@@ -1,0 +1,79 @@
+import { Theme } from "../theme.slint";
+
+export component OsdOverlayWindow inherits Window {
+    in property <string> osd-kind: "volume";
+    in property <string> osd-icon: "";
+    in property <string> osd-label: "";
+    in property <float> osd-value: 0.0;
+    in property <bool> osd-muted: false;
+    in property <bool> osd-shown: false;
+
+    width: 340px;
+    height: 72px;
+    background: transparent;
+    no-frame: true;
+
+    Rectangle {
+        visible: root.osd-shown;
+        width: root.width;
+        height: root.height;
+        border-radius: 18px;
+        background: Theme.card-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 14px;
+            padding-bottom: 14px;
+            spacing: 12px;
+
+            Text {
+                width: 28px;
+                text: root.osd-icon != "" ? root.osd-icon : (root.osd-muted ? "🔇" : "🔊");
+                color: Theme.text-strong;
+                font-size: 20px;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+
+            VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+
+                Text {
+                    text: root.osd-label != "" ? root.osd-label : root.osd-kind;
+                    color: Theme.text-strong;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.surface-alt;
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: parent.height;
+                        width: parent.width * clamp(root.osd-value / 100.0, 0.0, 1.0);
+                        border-radius: 4px;
+                        background: root.osd-muted ? Theme.accent-danger : Theme.accent;
+                        animate width { duration: 90ms; easing: ease-out; }
+                    }
+                }
+            }
+
+            Text {
+                width: 40px;
+                text: root.osd-muted ? "muted" : Math.round(clamp(root.osd-value, 0, 100)) + "%";
+                color: Theme.text-main;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}

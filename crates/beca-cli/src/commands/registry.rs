@@ -6,6 +6,14 @@ pub fn list_modules() -> Vec<(&'static str, &'static str)> {
         ("bar", "Status bar (top/bottom) with widgets and layout"),
         ("launcher", "Application launcher overlay"),
         (
+            "notify",
+            "Desktop notifications (D-Bus) and history/DND controls",
+        ),
+        (
+            "osd",
+            "On-screen display overlays (volume/brightness/mic/custom)",
+        ),
+        (
             "voice",
             "Voice capture, quick prompt, conversation and assistant",
         ),
@@ -68,6 +76,28 @@ pub fn module_info(name: &str) -> Option<String> {
                hide                Hide launcher\n\
                stop|quit           Stop launcher\n\
                info                Show this info"
+                .to_string(),
+        ),
+        "notify" => Some(
+            "module: notify\n\
+             description: Freedesktop notifications (resident overlay) + DND/history\n\
+             actions:\n\
+               serve               Run resident notification/OSD overlay server\n\
+               dnd [on|off|toggle] Toggle Do Not Disturb\n\
+               clear               Clear visible notifications\n\
+               history             Print notification history (JSON)\n\
+               status              Resident status\n\
+               stop|quit           Stop resident server\n\
+             info                Show this info"
+                .to_string(),
+        ),
+        "osd" => Some(
+            "module: osd\n\
+             description: On-screen display (volume/brightness/mic/custom)\n\
+             actions:\n\
+               show --kind <volume|brightness|mic|custom> [--value N] [--muted] [--label TEXT] [--icon TEXT] [--duration-ms N]\n\
+             note: routed via daemon to resident overlay (low-latency IPC)\n\
+             info                Show this info"
                 .to_string(),
         ),
         "voice" => Some(

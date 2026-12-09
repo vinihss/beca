@@ -34,6 +34,29 @@ fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
     })
 }
 
+fn daemon_socket_path() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        std::path::PathBuf::from(dir).join("beca").join("beca.sock")
+    } else {
+        crate::config::BecaPaths::resolve()
+            .config_dir
+            .join("beca.sock")
+    }
+}
+
+fn daemon_request(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let path = daemon_socket_path();
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut stream, value).map_err(|e| e.to_string())?;
+    stream.write_all(b"\n").map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    serde_json::from_str(line.trim()).map_err(|e| e.to_string())
+}
+
 fn install_system(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     let system: Table = beca.get("system")?;
 
@@ -42,7 +65,25 @@ fn install_system(lua: &Lua, beca: &Table) -> mlua::Result<()> {
         lua.create_function(|_, (title, body): (Option<String>, Option<String>)| {
             let title = title.unwrap_or_else(|| "beca".to_string());
             let body = body.unwrap_or_default();
-            let _ = Command::new("notify-send").args([&title, &body]).status();
+            let item = crate::notify::NotificationItem {
+                id: 0,
+                app_name: "beca".into(),
+                app_icon: String::new(),
+                summary: title,
+                body,
+                actions: vec![],
+                urgency: crate::notify::NotificationUrgency::Normal,
+                timestamp: 0,
+                expire_timeout_ms: 0,
+            };
+            let summary = item.summary.clone();
+            let body2 = item.body.clone();
+            let req = serde_json::json!({"type":"notify.push", "item": item});
+            if daemon_request(&req).is_err() {
+                let _ = Command::new("notify-send")
+                    .args([&summary, &body2])
+                    .status();
+            }
             Ok(())
         })?,
     )?;

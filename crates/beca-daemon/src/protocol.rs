@@ -29,6 +29,24 @@ pub enum Request {
     LauncherStatus,
     #[serde(rename = "config.reload")]
     ConfigReload,
+
+    #[serde(rename = "notify.dnd")]
+    NotifyDnd {
+        #[serde(default)]
+        mode: String,
+    },
+    #[serde(rename = "notify.clear")]
+    NotifyClear,
+    #[serde(rename = "notify.dismiss")]
+    NotifyDismiss { id: u32 },
+    #[serde(rename = "notify.action")]
+    NotifyInvokeAction { id: u32, action_id: String },
+    #[serde(rename = "notify.history")]
+    NotifyHistory,
+    #[serde(rename = "notify.push")]
+    NotifyPush { item: beca_core::NotificationItem },
+    #[serde(rename = "osd.show")]
+    OsdShow { payload: beca_core::OsdPayload },
 }
 
 #[cfg(test)]

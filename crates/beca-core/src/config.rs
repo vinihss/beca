@@ -91,6 +91,8 @@ pub struct Config {
     pub modules: ModulesConfig,
     pub bar: BarsConfig,
     pub widget: WidgetsConfig,
+    pub notifications: NotificationsConfig,
+    pub osd: OsdConfig,
 }
 
 impl Config {
@@ -247,6 +249,57 @@ pub struct WidgetsConfig {
     pub launcher: LauncherWidgetConfig,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub enabled: bool,
+    pub anchor: String,
+    pub margin_top: i32,
+    pub margin_right: i32,
+    pub margin_bottom: i32,
+    pub margin_left: i32,
+    pub width: u32,
+    pub max_visible: usize,
+    pub default_timeout_ms: u32,
+    pub critical_timeout_ms: u32,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            anchor: "top-right".into(),
+            margin_top: 12,
+            margin_right: 12,
+            margin_bottom: 12,
+            margin_left: 12,
+            width: 360,
+            max_visible: 5,
+            default_timeout_ms: 5000,
+            critical_timeout_ms: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OsdConfig {
+    pub enabled: bool,
+    pub anchor: String,
+    pub margin_bottom: i32,
+    pub default_duration_ms: u32,
+}
+
+impl Default for OsdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            anchor: "bottom".into(),
+            margin_bottom: 80,
+            default_duration_ms: 1500,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClockWidgetConfig {

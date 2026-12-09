@@ -8,6 +8,7 @@ members = [
     "crates/beca-core",
     "crates/beca-daemon",
     "crates/beca-launcher",
+    "crates/beca-notify",
     "crates/beca-layer-shell",
     "crates/beca-panel",
     "crates/beca-process",

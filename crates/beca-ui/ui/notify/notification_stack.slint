@@ -1,0 +1,27 @@
+import { Theme } from "../theme.slint";
+import { NotificationCard, NotifyItemUi, NotifyActionUi } from "notification_card.slint";
+
+export { NotifyItemUi, NotifyActionUi }
+
+export component NotificationStackWindow inherits Window {
+    in property <[NotifyItemUi]> items: [];
+    in property <length> stack-width: 360px;
+    callback dismissed(int);
+    callback action_clicked(int, string);
+
+    width: root.stack-width;
+    height: max(1px, content.preferred-height);
+    background: transparent;
+    no-frame: true;
+
+    content := VerticalLayout {
+        width: root.width;
+        spacing: 8px;
+        for item in root.items : NotificationCard {
+            width: root.width;
+            item: item;
+            dismissed(id) => { root.dismissed(id); }
+            action_clicked(id, action_id) => { root.action_clicked(id, action_id); }
+        }
+    }
+}

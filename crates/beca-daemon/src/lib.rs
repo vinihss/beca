@@ -38,6 +38,10 @@ pub fn run() -> Result<()> {
             Ok(pid) => eprintln!("[beca daemon] resident voice ready (pid {pid})"),
             Err(error) => eprintln!("[beca daemon] resident voice warmup failed: {error}"),
         }
+        match control::ensure_resident_notify() {
+            Ok(pid) => eprintln!("[beca daemon] resident notify ready (pid {pid})"),
+            Err(error) => eprintln!("[beca daemon] resident notify warmup failed: {error}"),
+        }
     });
 
     for stream in listener.incoming() {

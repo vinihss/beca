@@ -1,0 +1,97 @@
+import { Theme } from "../theme.slint";
+
+export struct NotifyActionUi { id: string, label: string }
+export struct NotifyItemUi {
+    id: int,
+    app_name: string,
+    app_icon: string,
+    summary: string,
+    body: string,
+    urgency: string,
+    actions: [NotifyActionUi],
+}
+
+export component NotificationCard inherits Rectangle {
+    in property <NotifyItemUi> item;
+    callback dismissed(int);
+    callback action_clicked(int, string);
+
+    background: Theme.card-bg;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    // Click anywhere on card dismisses (spec). Action/X areas are above and consume clicks.
+    TouchArea {
+        clicked => { root.dismissed(root.item.id); }
+    }
+
+    HorizontalLayout {
+        padding: 0;
+        spacing: 0;
+
+        Rectangle {
+            width: 4px;
+            background: root.item.urgency == "critical" ? Theme.accent-danger : (root.item.urgency == "low" ? Theme.border : Theme.accent);
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.app_name != "" ? root.item.app_name : "Notification";
+                    color: Theme.text-main;
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                }
+                TouchArea {
+                    width: 20px;
+                    height: 20px;
+                    clicked => { root.dismissed(root.item.id); }
+                    Text { text: "×"; color: Theme.text-main; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+
+            Text {
+                text: root.item.summary;
+                color: Theme.text-strong;
+                font-size: 14px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            if root.item.body != "" : Text {
+                text: root.item.body;
+                color: Theme.text-main;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            if root.item.actions.length > 0 : HorizontalLayout {
+                spacing: 8px;
+                padding-top: 4px;
+                for action in root.item.actions : TouchArea {
+                    min-width: 64px;
+                    height: 28px;
+                    clicked => { root.action_clicked(root.item.id, action.id); }
+                    Rectangle {
+                        border-radius: 6px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: action.label; color: Theme.text-strong; font-size: 11px; vertical-alignment: center; horizontal-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

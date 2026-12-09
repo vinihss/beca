@@ -12,6 +12,7 @@ pub struct DaemonState {
     pub launcher_pid: Option<u32>,
     pub voice_pid: Option<u32>,
     pub ai_pid: Option<u32>,
+    pub notify_pid: Option<u32>,
 }
 
 /// Returns the process-wide daemon state.

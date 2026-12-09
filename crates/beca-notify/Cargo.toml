@@ -1,0 +1,15 @@
+[package]
+name = "beca-notify"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+beca-core = { path = "../beca-core" }
+beca-ui = { path = "../beca-ui" }
+beca-layer-shell = { path = "../beca-layer-shell" }
+slint = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+zbus = { version = "4", default-features = false, features = ["tokio"] }

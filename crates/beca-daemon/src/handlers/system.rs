@@ -114,6 +114,22 @@ pub fn config_reload() -> Value {
         }
     }
 
+    let mut notify_restarted = false;
+    let notify_was_running = {
+        let mut st = state().lock().unwrap();
+        let was = st.notify_pid.is_some() || control::notify_ctl_alive();
+        st.notify_pid = None;
+        was
+    };
+    if notify_was_running {
+        let _ = control::send_notify_control("quit");
+        let _ = std::fs::remove_file(control::notify_ctl_path());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if control::ensure_resident_notify().is_ok() {
+            notify_restarted = true;
+        }
+    }
+
     json!({
         "ok": bar_errors.is_empty(),
         "reloaded": true,
@@ -121,5 +137,6 @@ pub fn config_reload() -> Value {
         "bar_errors": bar_errors,
         "launcher_restarted": launcher_restarted,
         "voice_restarted": voice_restarted,
+        "notify_restarted": notify_restarted,
     })
 }

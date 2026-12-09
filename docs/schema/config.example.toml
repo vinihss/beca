@@ -94,3 +94,21 @@ format = "%H:%M"
 
 [widget.launcher]
 label = "Apps"
+
+[notifications]
+enabled = true
+anchor = "top-right" # top-right, top-left, bottom-right, bottom-left, top-center
+margin_top = 12
+margin_right = 12
+margin_bottom = 12
+margin_left = 12
+width = 360
+max_visible = 5
+default_timeout_ms = 5000
+critical_timeout_ms = 0 # 0 = persistent until click
+
+[osd]
+enabled = true
+anchor = "bottom" # bottom, top, center
+margin_bottom = 80
+default_duration_ms = 1500
