@@ -306,7 +306,7 @@ Bar configuration per position. Supported positions: `top` | `bottom`.
 - `exclusive` — Reserve space so tiled windows don't overlap
 - `show_border` — Whether to show border
 - `begin_align`/`center_align`/`end_align` — Alignment for beginning/center/end sections
-- `begin`/`center`/`end` — Widget lists for each section (e.g., `["cpu", "memory", "disk"]`)
+- `begin`/`center`/`end` — Widget lists for each section (e.g., `["cpu", "memory", "disk"]`). Supported widgets: `launcher`, `clock`, `conversation`, `volume-out`, `volume-in`, `network`, `alerts`, `bluetooth`, `cpu`, `memory`, `disk`, `workspaces`, `package`.
 
 #### `[widget.*]`
 Widget-specific settings (global, shared by all bars):
@@ -770,7 +770,7 @@ cargo test -p beca-cli -- --nocapture
 - `Theme` — Global in-out theme properties
 - `SearchWindow` — Application launcher search
 - `VoiceCaptureWindow` — Voice capture/transcription UI
-- Bar widgets: clock, volume, network, alerts, battery, cpu, memory, disk, bluetooth, conversation
+- Bar widgets: clock, volume, network, alerts, battery, cpu, memory, disk, bluetooth, conversation, workspaces, package
 - Layer surfaces: bar, launcher, quick HUD, voice window
 
 ### Development Commands Quick Reference

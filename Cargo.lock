@@ -403,6 +403,7 @@ dependencies = [
  "beca-ui",
  "beca-widgets",
  "serde_json",
+ "slint",
  "slint-interpreter",
 ]
 
@@ -562,6 +563,9 @@ dependencies = [
 [[package]]
 name = "beca-widgets"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "bincode"

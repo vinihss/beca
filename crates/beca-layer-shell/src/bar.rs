@@ -6,13 +6,16 @@ use std::time::Duration;
 use beca_core::BarProperties;
 use beca_core::config::{BarModuleConfig, WidgetsConfig};
 use beca_core::theme::Theme as BecaTheme;
-use beca_ui::{BarWindow, Theme};
-use beca_widgets::{WidgetAction, WidgetController, WidgetId, WidgetLayout, WidgetSink};
+use beca_ui::{BarWindow, Theme, WorkspaceItem};
+use beca_widgets::{
+    WidgetAction, WidgetController, WidgetId, WidgetLayout, WidgetSink, WorkspaceInfo,
+    WorkspacesInfo,
+};
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, Global, LogicalPosition, Timer, TimerMode};
+use slint::{ComponentHandle, Global, LogicalPosition, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::platform::{PlatformQueue, install_platform};
 use smithay_client_toolkit::{
@@ -516,7 +519,8 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_show_cpu(visible),
             WidgetId::Memory => self.bar.set_show_memory(visible),
             WidgetId::Disk => self.bar.set_show_disk(visible),
-            WidgetId::Package => todo!(),
+            WidgetId::Workspaces => self.bar.set_show_workspaces(visible),
+            WidgetId::Package => self.bar.set_show_package(visible),
         }
     }
 
@@ -533,7 +537,8 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_cpu_section(section.into()),
             WidgetId::Memory => self.bar.set_memory_section(section.into()),
             WidgetId::Disk => self.bar.set_disk_section(section.into()),
-            WidgetId::Package => todo!(),
+            WidgetId::Workspaces => self.bar.set_workspaces_section(section.into()),
+            WidgetId::Package => self.bar.set_package_section(section.into()),
         }
     }
 
@@ -548,8 +553,8 @@ impl WidgetSink for TypedSink<'_> {
             WidgetId::Cpu => self.bar.set_cpu_text(text.into()),
             WidgetId::Memory => self.bar.set_memory_text(text.into()),
             WidgetId::Disk => self.bar.set_disk_text(text.into()),
-            WidgetId::Package => todo!(),
-            WidgetId::Launcher | WidgetId::Conversation => {}
+            WidgetId::Package => self.bar.set_package_text(text.into()),
+            WidgetId::Workspaces | WidgetId::Launcher | WidgetId::Conversation => {}
         }
     }
 
@@ -565,6 +570,25 @@ impl WidgetSink for TypedSink<'_> {
         if id == WidgetId::Conversation {
             self.bar.set_conversation_active(active);
         }
+    }
+
+    fn set_workspaces(&self, id: WidgetId, info: &WorkspacesInfo) {
+        if id != WidgetId::Workspaces {
+            return;
+        }
+        let items: Vec<WorkspaceItem> = info
+            .items
+            .iter()
+            .map(|workspace: &WorkspaceInfo| WorkspaceItem {
+                id: workspace.id,
+                name: workspace.name.clone().into(),
+                label: workspace.label.clone().into(),
+                active: workspace.active,
+                occupied: workspace.occupied,
+            })
+            .collect();
+        self.bar
+            .set_workspaces_items(ModelRc::new(VecModel::from(items)));
     }
 }
 
@@ -710,6 +734,29 @@ fn setup_callbacks(bar: &BarWindow, controller: WidgetController) {
         let controller = controller.clone();
         bar.on_bluetooth_clicked(move || {
             apply_action(weak.clone(), &controller, WidgetAction::Bluetooth);
+        });
+    }
+
+    {
+        let weak = bar.as_weak();
+        let controller = controller.clone();
+        bar.on_workspace_clicked(move |id, name| {
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::WorkspaceSwitch {
+                    id,
+                    name: name.to_string(),
+                },
+            );
+        });
+    }
+
+    {
+        let weak = bar.as_weak();
+        let controller = controller.clone();
+        bar.on_package_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::PackageRefresh);
         });
     }
 }

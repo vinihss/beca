@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::state::{is_pid_alive, state};
 
@@ -23,9 +25,46 @@ pub fn spawn_local_mod(target: &str, args: &[String]) -> Result<u32, String> {
     cmd.env("BECA_NO_DAEMON", "1");
     cmd.arg("mod").arg("--local").arg(target);
     cmd.args(args);
-    cmd.spawn()
-        .map(|child| child.id())
-        .map_err(|error| format!("spawn failed: {error}"))
+    let child = cmd
+        .spawn()
+        .map_err(|error| format!("spawn failed: {error}"))?;
+    let pid = child.id();
+    track_child(child);
+    Ok(pid)
+}
+
+fn tracked_children() -> &'static Mutex<Vec<Child>> {
+    static CHILDREN: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
+    CHILDREN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Keeps a handle so the daemon can reap children instead of leaving zombies.
+fn track_child(child: Child) {
+    if let Ok(mut children) = tracked_children().lock() {
+        children.push(child);
+    }
+    ensure_reaper();
+}
+
+/// Starts a single background thread that reaps every child spawned by the
+/// daemon. Only tracked children are waited on, so `Command::status()` calls
+/// running concurrently with `hyprctl`/`kill` are unaffected.
+pub fn ensure_reaper() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        std::thread::spawn(|| {
+            loop {
+                if let Ok(mut children) = tracked_children().lock() {
+                    children.retain_mut(|child| match child.try_wait() {
+                        Ok(Some(_)) => false,
+                        Ok(None) => true,
+                        Err(_) => false,
+                    });
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    });
 }
 
 pub fn launcher_ctl_path() -> PathBuf {

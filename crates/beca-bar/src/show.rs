@@ -1,8 +1,11 @@
 use super::*;
 use crate::hyprland::{clear_reserved_for_position, dock_bar_hyprland, set_monitor_reserved};
 use beca_core::BarProperties;
-use beca_widgets::{WidgetAction, WidgetController, WidgetLayout, WidgetSink};
-use slint_interpreter::{ComponentInstance, Value};
+use beca_widgets::{
+    WidgetAction, WidgetController, WidgetId, WidgetLayout, WidgetSink, WorkspacesInfo,
+};
+use slint::{ModelRc, VecModel};
+use slint_interpreter::{ComponentInstance, Struct, Value};
 
 struct InterpreterSink<'a> {
     app: &'a ComponentInstance,
@@ -44,6 +47,35 @@ impl WidgetSink for InterpreterSink<'_> {
             return;
         }
         self.write("conversation-active".into(), Value::Bool(active));
+    }
+
+    fn set_workspaces(&self, id: WidgetId, info: &WorkspacesInfo) {
+        if id != WidgetId::Workspaces {
+            return;
+        }
+        let items: Vec<Value> = info
+            .items
+            .iter()
+            .map(|workspace| {
+                Value::Struct(Struct::from_iter([
+                    ("id".to_string(), Value::Number(workspace.id as f64)),
+                    (
+                        "name".to_string(),
+                        Value::String(workspace.name.clone().into()),
+                    ),
+                    (
+                        "label".to_string(),
+                        Value::String(workspace.label.clone().into()),
+                    ),
+                    ("active".to_string(), Value::Bool(workspace.active)),
+                    ("occupied".to_string(), Value::Bool(workspace.occupied)),
+                ]))
+            })
+            .collect();
+        self.write(
+            "workspaces-items".into(),
+            Value::Model(ModelRc::new(VecModel::from(items))),
+        );
     }
 }
 
@@ -183,6 +215,46 @@ fn bind_callbacks(app: &ComponentInstance, controller: WidgetController) {
         let _ = app.set_callback("bluetooth-clicked", move |_args| {
             if let Some(app) = weak.upgrade() {
                 apply_action(&app, &controller, WidgetAction::Bluetooth);
+            }
+            Value::Void
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let controller = controller.clone();
+        let _ = app.set_callback("workspace-clicked", move |args| {
+            let id = args
+                .first()
+                .and_then(|value| match value {
+                    Value::Number(number) => Some(*number as i32),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            let name = args
+                .get(1)
+                .and_then(|value| match value {
+                    Value::String(name) => Some(name.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if let Some(app) = weak.upgrade() {
+                apply_action(
+                    &app,
+                    &controller,
+                    WidgetAction::WorkspaceSwitch { id, name },
+                );
+            }
+            Value::Void
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let controller = controller.clone();
+        let _ = app.set_callback("package-clicked", move |_args| {
+            if let Some(app) = weak.upgrade() {
+                apply_action(&app, &controller, WidgetAction::PackageRefresh);
             }
             Value::Void
         });

@@ -1,0 +1,3 @@
+domain = "beca"
+include = [ "beca", "global" ]
+agent = "opencode"

@@ -1,0 +1,12 @@
+{
+  "plugins": [
+    "/home/vinicius/raggai"
+  ],
+  "raggai": {
+    "domain": "beca",
+    "include": [
+      "beca",
+      "global"
+    ]
+  }
+}

@@ -15,7 +15,7 @@ need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1" >&2; exit 1
 build_bins() {
   need_cmd cargo
   echo "[beca-install] building release binaries..."
-  (cd "$ROOT" && cargo build --release -p beca --bin beca)
+  (cd "$ROOT" && cargo build --release -p beca-cli --bin beca)
 }
 
 install_bins() {

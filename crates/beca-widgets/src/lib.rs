@@ -6,12 +6,12 @@
 //! and `beca-layer-shell` can use the same implementations without duplicating
 //! them.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Canonical widget names accepted in bar layout lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,12 +27,13 @@ pub enum WidgetId {
     Cpu,
     Memory,
     Disk,
+    Workspaces,
     Package,
 }
 
 impl WidgetId {
     /// Every widget id in canonical layout order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Launcher,
         Self::Clock,
         Self::Conversation,
@@ -44,6 +45,8 @@ impl WidgetId {
         Self::Cpu,
         Self::Memory,
         Self::Disk,
+        Self::Workspaces,
+        Self::Package,
     ];
 
     fn index(self) -> usize {
@@ -59,7 +62,8 @@ impl WidgetId {
             Self::Cpu => 8,
             Self::Memory => 9,
             Self::Disk => 10,
-            Self::Package => 11,
+            Self::Workspaces => 11,
+            Self::Package => 12,
         }
     }
 
@@ -82,6 +86,7 @@ impl WidgetId {
             "memory" | "mem" | "ram" => Some(Self::Memory),
             "disk" | "storage" | "fs" => Some(Self::Disk),
             "package" => Some(Self::Package),
+            "workspaces" => Some(Self::Workspaces),
             _ => None,
         }
     }
@@ -100,6 +105,7 @@ impl WidgetId {
             Self::Cpu => "cpu",
             Self::Memory => "memory",
             Self::Disk => "disk",
+            Self::Workspaces => "workspaces",
             Self::Package => "package",
         }
     }
@@ -437,6 +443,229 @@ pub fn read_disk() -> String {
     "--%".into()
 }
 
+/// Sends a raw command to the Hyprland request socket.
+///
+/// Using the socket directly avoids spawning `hyprctl` on every poll, which
+/// matters because workspace state is refreshed frequently.
+fn hyprland_request(command: &str) -> Option<String> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let socket = runtime.join("hypr").join(signature).join(".socket.sock");
+    let mut stream = UnixStream::connect(&socket).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(800)))
+        .ok()?;
+    stream.write_all(command.as_bytes()).ok()?;
+    // Hyprland treats a trailing newline as part of the request and rejects it;
+    // half-close the write side so the compositor knows the command is complete.
+    stream.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut out = String::new();
+    stream.read_to_string(&mut out).ok()?;
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// Runs a JSON query against Hyprland (`j/workspaces`, `j/monitors`, ...).
+fn hyprland_json(command: &str) -> Option<serde_json::Value> {
+    if let Some(raw) = hyprland_request(&format!("j/{command}"))
+        && let Ok(value) = serde_json::from_str(&raw)
+    {
+        return Some(value);
+    }
+    let out = Command::new("hyprctl")
+        .args(["-j", command])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| serde_json::from_slice(&out.stdout).ok())
+        .flatten()
+}
+
+/// Reads the workspaces known to Hyprland plus the active workspace per monitor.
+pub fn read_workspaces() -> WorkspacesInfo {
+    let monitors = hyprland_json("monitors")
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    let active_ids: Vec<i32> = monitors
+        .iter()
+        .filter_map(|monitor| {
+            monitor
+                .get("activeWorkspace")?
+                .get("id")?
+                .as_i64()
+                .map(|id| id as i32)
+        })
+        .collect();
+    let active_special: Vec<String> = monitors
+        .iter()
+        .filter_map(|monitor| {
+            let name = monitor.get("specialWorkspace")?.get("name")?.as_str()?;
+            (!name.is_empty()).then(|| name.to_string())
+        })
+        .collect();
+
+    let mut items: Vec<WorkspaceInfo> = hyprland_json("workspaces")
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|workspace| {
+            let name = workspace.get("name")?.as_str()?.to_string();
+            let windows = workspace
+                .get("windows")
+                .and_then(|windows| windows.as_u64())
+                .unwrap_or(0);
+            let special = name.starts_with("special:");
+            // Open special workspaces omit `id` from Hyprland's JSON.
+            let id = workspace
+                .get("id")
+                .and_then(|id| id.as_i64())
+                .map(|id| id as i32)
+                .unwrap_or(-1);
+            let active = if special {
+                active_special.iter().any(|active| active == &name)
+            } else {
+                active_ids.contains(&id)
+            };
+            let label = name.strip_prefix("special:").unwrap_or(&name).to_string();
+            Some(WorkspaceInfo {
+                active,
+                occupied: windows > 0,
+                id,
+                name,
+                label,
+            })
+        })
+        .collect();
+    items.sort_by_key(|workspace| (workspace.id < 0, workspace.id));
+    WorkspacesInfo { items }
+}
+
+/// Switches to a workspace, using the special-workspace name when needed.
+pub fn switch_workspace(id: i32, name: &str) {
+    let command = if id < 0 {
+        format!("dispatch workspace name:{name}")
+    } else {
+        format!("dispatch workspace {id}")
+    };
+    if hyprland_request(&command).is_some() {
+        return;
+    }
+    let _ = Command::new("hyprctl")
+        .args(command.split_whitespace())
+        .status();
+}
+
+/// Cached package update count so the bar never blocks on network checks.
+#[derive(Debug)]
+struct PackageCache {
+    text: String,
+    checked: Option<Instant>,
+    refreshing: bool,
+}
+
+fn package_cache() -> &'static Mutex<PackageCache> {
+    static CACHE: OnceLock<Mutex<PackageCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(PackageCache {
+            text: "--".to_string(),
+            checked: None,
+            refreshing: false,
+        })
+    })
+}
+
+const PACKAGE_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Returns the cached package update count, refreshing it in the background.
+pub fn read_package_updates() -> String {
+    let Ok(mut cache) = package_cache().lock() else {
+        return "--".to_string();
+    };
+    let stale = cache
+        .checked
+        .is_none_or(|checked| checked.elapsed() >= PACKAGE_TTL);
+    let text = cache.text.clone();
+    if stale && !cache.refreshing {
+        cache.refreshing = true;
+        drop(cache);
+        std::thread::spawn(refresh_package_cache);
+    }
+    text
+}
+
+/// Forces a refresh of the package update count in the background.
+pub fn refresh_package_updates() {
+    let Ok(mut cache) = package_cache().lock() else {
+        return;
+    };
+    if cache.refreshing {
+        return;
+    }
+    cache.refreshing = true;
+    drop(cache);
+    std::thread::spawn(refresh_package_cache);
+}
+
+fn refresh_package_cache() {
+    let text = query_package_updates();
+    let Ok(mut cache) = package_cache().lock() else {
+        return;
+    };
+    if let Some(text) = text {
+        cache.text = text;
+    }
+    cache.checked = Some(Instant::now());
+    cache.refreshing = false;
+}
+
+fn query_package_updates() -> Option<String> {
+    run_package_count("checkupdates", &[], Duration::from_secs(20))
+        .or_else(|| run_package_count("pacman", &["-Qu"], Duration::from_secs(5)))
+        .map(|count| count.to_string())
+}
+
+fn run_package_count(program: &str, args: &[&str], timeout: Duration) -> Option<usize> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                let count = stdout
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count();
+                let exit_code = status.code();
+                let usable = status.success() || exit_code == Some(2) || count > 0;
+                return usable.then_some(count);
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Toggles the conversation widget: signals the running session to quit, or
 /// starts a new local `voice:converse` child and keeps its handle in `slot`.
 pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
@@ -484,12 +713,31 @@ pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
     false
 }
 
+/// A single Hyprland workspace as shown by the bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    pub id: i32,
+    /// Raw workspace name (`1`, `special:magic`, ...).
+    pub name: String,
+    /// Short label shown in the pill.
+    pub label: String,
+    pub active: bool,
+    pub occupied: bool,
+}
+
+/// Workspace list shared by both bar renderers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspacesInfo {
+    pub items: Vec<WorkspaceInfo>,
+}
+
 /// A value written by a widget source to a renderer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetValue {
     Text(String),
     Muted(bool),
     Active(bool),
+    Workspaces(WorkspacesInfo),
 }
 
 /// Renderer-agnostic batch of widget changes.
@@ -517,6 +765,10 @@ impl WidgetUpdate {
             .with(id, WidgetValue::Muted(info.muted))
     }
 
+    pub fn workspaces(id: WidgetId, info: WorkspacesInfo) -> Self {
+        Self::default().with(id, WidgetValue::Workspaces(info))
+    }
+
     /// Appends another value to this update.
     pub fn with(mut self, id: WidgetId, value: WidgetValue) -> Self {
         self.values.push((id, value));
@@ -530,6 +782,7 @@ impl WidgetUpdate {
                 WidgetValue::Text(text) => sink.set_text(*id, text),
                 WidgetValue::Muted(muted) => sink.set_muted(*id, *muted),
                 WidgetValue::Active(active) => sink.set_active(*id, *active),
+                WidgetValue::Workspaces(info) => sink.set_workspaces(*id, info),
             }
         }
     }
@@ -545,12 +798,15 @@ pub trait WidgetSink {
     fn set_text(&self, id: WidgetId, text: &str);
     fn set_muted(&self, id: WidgetId, muted: bool);
     fn set_active(&self, id: WidgetId, active: bool);
+    /// Writes the workspace list. Renderers without workspace support keep the
+    /// default no-op implementation.
+    fn set_workspaces(&self, _id: WidgetId, _info: &WorkspacesInfo) {}
 }
 
 /// Resolved layout for widget ids.
 #[derive(Clone, Debug, Default)]
 pub struct WidgetLayout {
-    sections: [Option<&'static str>; 11],
+    sections: [Option<&'static str>; WidgetId::ALL.len()],
 }
 
 impl WidgetLayout {
@@ -559,7 +815,7 @@ impl WidgetLayout {
     where
         F: Fn(&str) -> Option<&'static str>,
     {
-        let mut sections = [None; 11];
+        let mut sections = [None; WidgetId::ALL.len()];
         for id in WidgetId::ALL {
             sections[id.index()] = lookup(id.as_str());
         }
@@ -586,14 +842,23 @@ pub enum WidgetGroup {
     Volume,
     Conversation,
     Stats,
+    Workspaces,
+    Package,
 }
 
 impl WidgetGroup {
-    pub const ALL: [Self; 4] = [Self::Clock, Self::Volume, Self::Conversation, Self::Stats];
+    pub const ALL: [Self; 6] = [
+        Self::Clock,
+        Self::Volume,
+        Self::Conversation,
+        Self::Stats,
+        Self::Workspaces,
+        Self::Package,
+    ];
 }
 
 /// User-triggered widget action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetAction {
     Launcher,
     ConversationToggle,
@@ -602,6 +867,8 @@ pub enum WidgetAction {
     Alerts,
     Network,
     Bluetooth,
+    WorkspaceSwitch { id: i32, name: String },
+    PackageRefresh,
 }
 
 /// Owns widget state and produces updates for any renderer.
@@ -654,6 +921,12 @@ impl WidgetController {
             WidgetId::Disk,
         ]) {
             specs.push((Duration::from_secs(3), WidgetGroup::Stats));
+        }
+        if self.layout.visible(WidgetId::Workspaces) {
+            specs.push((Duration::from_secs(1), WidgetGroup::Workspaces));
+        }
+        if self.layout.visible(WidgetId::Package) {
+            specs.push((Duration::from_secs(5), WidgetGroup::Package));
         }
         specs
     }
@@ -718,6 +991,14 @@ impl WidgetController {
                 }
                 (!update.is_empty()).then_some(update)
             }
+            WidgetGroup::Workspaces => self
+                .layout
+                .visible(WidgetId::Workspaces)
+                .then(|| WidgetUpdate::workspaces(WidgetId::Workspaces, read_workspaces())),
+            WidgetGroup::Package => self
+                .layout
+                .visible(WidgetId::Package)
+                .then(|| WidgetUpdate::text(WidgetId::Package, read_package_updates())),
         }
     }
 
@@ -769,6 +1050,17 @@ impl WidgetController {
             }
             WidgetAction::Bluetooth => {
                 open_bluetooth_panel();
+                None
+            }
+            WidgetAction::WorkspaceSwitch { id, name } => {
+                switch_workspace(id, &name);
+                Some(WidgetUpdate::workspaces(
+                    WidgetId::Workspaces,
+                    read_workspaces(),
+                ))
+            }
+            WidgetAction::PackageRefresh => {
+                refresh_package_updates();
                 None
             }
         }
@@ -866,6 +1158,8 @@ mod tests {
             "cpu",
             "memory",
             "disk",
+            "workspaces",
+            "package",
         ] {
             let id = WidgetId::parse(name).expect("name should parse");
             assert_eq!(id.as_str(), name);
@@ -949,9 +1243,25 @@ mod tests {
         assert!(controller.sample(WidgetGroup::Clock).is_none());
         assert!(controller.sample(WidgetGroup::Volume).is_none());
         assert!(controller.sample(WidgetGroup::Stats).is_none());
+        assert!(controller.sample(WidgetGroup::Workspaces).is_none());
+        assert!(controller.sample(WidgetGroup::Package).is_none());
         assert_eq!(
             controller.sample(WidgetGroup::Conversation),
             Some(WidgetUpdate::active(WidgetId::Conversation, false))
         );
+    }
+
+    #[test]
+    fn every_widget_id_has_a_layout_slot() {
+        // Regression test for the startup panic when `WidgetId::ALL` grew
+        // without resizing `WidgetLayout::sections`.
+        for id in WidgetId::ALL {
+            assert!(id.index() < WidgetId::ALL.len());
+        }
+        let layout = WidgetLayout::from_lookup(|name| WidgetId::parse(name).map(|_| "center"));
+        let controller = WidgetController::new(layout, "%H:%M");
+        let sink = RecordingSink::default();
+        controller.apply_layout(&sink);
+        assert_eq!(sink.values.borrow().len(), WidgetId::ALL.len() * 2);
     }
 }

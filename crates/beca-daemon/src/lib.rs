@@ -27,6 +27,7 @@ pub fn run() -> Result<()> {
     let listener = UnixListener::bind(&path)
         .with_context(|| format!("failed to bind daemon socket {}", path.display()))?;
     eprintln!("[beca daemon] listening on {}", path.display());
+    control::ensure_reaper();
 
     thread::spawn(|| {
         thread::sleep(Duration::from_millis(150));

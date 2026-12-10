@@ -4,6 +4,7 @@ import { LauncherWidget } from "./launcher_widget.slint";
 import { VolumeWidget } from "./volume_widget.slint";
 import { ConversationWidget } from "./conversation_widget.slint";
 import { InfoWidget } from "./info_widget.slint";
+import { WorkspacesWidget, WorkspaceItem } from "./workspaces_widget.slint";
 
 export component BarWindow inherits Window {
     in-out property <string> position: "top";
@@ -31,6 +32,10 @@ export component BarWindow inherits Window {
     in-out property <string> memory-text: "--%";
     in-out property <bool> show-disk: false;
     in-out property <string> disk-text: "--%";
+    in-out property <bool> show-workspaces: false;
+    in-out property <[WorkspaceItem]> workspaces-items: [];
+    in-out property <bool> show-package: false;
+    in-out property <string> package-text: "--";
 
     in-out property <string> clock-section: "center";
     in-out property <string> launcher-section: "begin";
@@ -43,6 +48,8 @@ export component BarWindow inherits Window {
     in-out property <string> cpu-section: "begin";
     in-out property <string> memory-section: "begin";
     in-out property <string> disk-section: "begin";
+    in-out property <string> workspaces-section: "center";
+    in-out property <string> package-section: "end";
 
     in-out property <string> begin-align: "start";
     in-out property <string> center-align: "center";
@@ -59,6 +66,8 @@ export component BarWindow inherits Window {
     callback volume-in-clicked();
     callback network-clicked();
     callback bluetooth-clicked();
+    callback workspace-clicked(int, string);
+    callback package-clicked();
 
     property <[string]> section-names: ["begin", "center", "end"];
     property <LayoutAlignment> begin-align-value:
@@ -154,6 +163,16 @@ export component BarWindow inherits Window {
                     if root.show-disk && root.disk-section == section : InfoWidget {
                         icon: "󰋊";
                         text: root.disk-text;
+                    }
+                    if root.show-workspaces && root.workspaces-section == section : WorkspacesWidget {
+                        items: root.workspaces-items;
+                        workspace-clicked(id, name) => { root.workspace-clicked(id, name); }
+                    }
+                    if root.show-package && root.package-section == section : InfoWidget {
+                        icon: "󰏗";
+                        text: root.package-text;
+                        clickable: true;
+                        clicked => { root.package-clicked(); }
                     }
                 }
             }

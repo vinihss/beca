@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+
+export struct WorkspaceItem {
+    id: int,
+    name: string,
+    label: string,
+    active: bool,
+    occupied: bool,
+}
+
+export component WorkspacesWidget inherits Rectangle {
+    in property <[WorkspaceItem]> items: [];
+    callback workspace-clicked(int, string);
+
+    min-width: 32px;
+    min-height: 24px;
+    background: transparent;
+
+    HorizontalLayout {
+        alignment: center;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 2px;
+
+        for item in root.items : Rectangle {
+            min-width: 22px;
+            height: 21px;
+            border-radius: 6px;
+            background: item.active
+                ? Theme.m3-primary
+                : (item.occupied ? Theme.m3-surface-container-high : transparent);
+
+            TouchArea {
+                clicked => { root.workspace-clicked(item.id, item.name); }
+            }
+
+            Text {
+                text: item.label;
+                color: item.active
+                    ? Theme.m3-on-primary
+                    : (item.occupied ? Theme.m3-on-surface : Theme.m3-on-surface-variant);
+                font-size: 11px;
+                font-weight: item.active ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

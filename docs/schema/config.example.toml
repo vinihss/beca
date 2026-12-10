@@ -54,7 +54,7 @@ margin = 12
 # Bars are configured per position. Supported positions: top | bottom.
 # Widget lists use three sessions: begin | center | end.
 # Supported widgets: launcher, clock, conversation, volume-out, volume-in,
-# network, alerts, bluetooth, cpu, memory, disk.
+# network, alerts, bluetooth, cpu, memory, disk, workspaces, package.
 # Omitting all three lists keeps the position defaults; providing at least one
 # list makes the omitted ones empty.
 
