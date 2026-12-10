@@ -311,25 +311,43 @@ pub fn toggle_volume_mute(target: &str) {
     }
 }
 
+/// Spawns a helper process and reaps it on a detached thread.
+///
+/// Widget actions launch short-lived helpers (launcher, panels, OSDs). Dropping
+/// the `Child` would leave a zombie until the bar exits, so wait for it off the
+/// UI thread instead of blocking the bar.
+fn spawn_reaping(child: Child) {
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+}
+
 pub fn open_network_panel() {
-    if Command::new("nm-connection-editor").spawn().is_err() {
-        let _ = Command::new("nm-applet").spawn();
+    match Command::new("nm-connection-editor").spawn() {
+        Ok(child) => spawn_reaping(child),
+        Err(_) => {
+            if let Ok(child) = Command::new("nm-applet").spawn() {
+                spawn_reaping(child);
+            }
+        }
     }
 }
 
 pub fn open_bluetooth_panel() {
-    let _ = Command::new("blueman-manager").spawn();
+    if let Ok(child) = Command::new("blueman-manager").spawn() {
+        spawn_reaping(child);
+    }
 }
 
 pub fn open_alerts_panel() {
-    if Command::new("swaync-client")
-        .args(["-t", "-sw"])
-        .spawn()
-        .is_ok()
-    {
+    if let Ok(child) = Command::new("swaync-client").args(["-t", "-sw"]).spawn() {
+        spawn_reaping(child);
         return;
     }
-    let _ = Command::new("dunstctl").args(["history-pop"]).spawn();
+    if let Ok(child) = Command::new("dunstctl").args(["history-pop"]).spawn() {
+        spawn_reaping(child);
+    }
 }
 
 pub fn read_alerts() -> String {
@@ -466,7 +484,26 @@ fn hyprland_request(command: &str) -> Option<String> {
     stream.shutdown(std::net::Shutdown::Write).ok()?;
     let mut out = String::new();
     stream.read_to_string(&mut out).ok()?;
+    // Hyprland answers rejected commands with `error: ...`; callers that run
+    // dispatchers must check the reply instead of treating it as output.
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// Runs a Hyprland dispatcher and reports whether the compositor accepted it.
+///
+/// Hyprland 0.57+ parses dispatchers as Lua (`hl.dsp.*`), so callers use the
+/// Lua form first and fall back to the legacy dispatcher names for older
+/// compositors.
+fn hyprland_dispatch(dispatcher: &str) -> bool {
+    if hyprland_request(&format!("dispatch {dispatcher}")).is_some_and(|reply| reply.trim() == "ok")
+    {
+        return true;
+    }
+    Command::new("hyprctl")
+        .args(["dispatch", dispatcher])
+        .output()
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok")
+        .unwrap_or(false)
 }
 
 /// Runs a JSON query against Hyprland (`j/workspaces`, `j/monitors`, ...).
@@ -486,78 +523,208 @@ fn hyprland_json(command: &str) -> Option<serde_json::Value> {
         .flatten()
 }
 
-/// Reads the workspaces known to Hyprland plus the active workspace per monitor.
-pub fn read_workspaces() -> WorkspacesInfo {
-    let monitors = hyprland_json("monitors")
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default();
-    let active_ids: Vec<i32> = monitors
-        .iter()
-        .filter_map(|monitor| {
-            monitor
-                .get("activeWorkspace")?
-                .get("id")?
-                .as_i64()
-                .map(|id| id as i32)
-        })
-        .collect();
-    let active_special: Vec<String> = monitors
-        .iter()
-        .filter_map(|monitor| {
-            let name = monitor.get("specialWorkspace")?.get("name")?.as_str()?;
-            (!name.is_empty()).then(|| name.to_string())
-        })
-        .collect();
+/// Parses Hyprland's `workspaces` and `monitors` JSON into render-ready views.
+///
+/// A workspace gets a pill when it has windows or when a monitor is currently
+/// showing it, so empty workspaces open on eDP/HDMI stay visible. `active`
+/// marks workspaces shown on any monitor; `focused` marks the ones shown on
+/// the focused monitor, letting renderers use three distinct colors.
+fn workspaces_from_json(
+    workspaces: &serde_json::Value,
+    monitors: &serde_json::Value,
+) -> Vec<WorkspaceInfo> {
+    let Some(workspaces) = workspaces.as_array() else {
+        return Vec::new();
+    };
 
-    let mut items: Vec<WorkspaceInfo> = hyprland_json("workspaces")
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
+    let active_ids = active_workspace_ids(monitors);
+    let active_specials = visible_special_workspaces(monitors);
+    let focused_id = focused_active_workspace_id(monitors);
+    let focused_special = focused_special_workspace_name(monitors);
+
+    let mut items: Vec<WorkspaceInfo> = workspaces
+        .iter()
         .filter_map(|workspace| {
             let name = workspace.get("name")?.as_str()?.to_string();
-            let windows = workspace
-                .get("windows")
-                .and_then(|windows| windows.as_u64())
-                .unwrap_or(0);
-            let special = name.starts_with("special:");
-            // Open special workspaces omit `id` from Hyprland's JSON.
+            // Special workspaces omit `id` from Hyprland's JSON.
             let id = workspace
                 .get("id")
                 .and_then(|id| id.as_i64())
                 .map(|id| id as i32)
                 .unwrap_or(-1);
+            let windows = workspace
+                .get("windows")
+                .and_then(|windows| windows.as_i64())
+                .unwrap_or(0);
+            let special = name.starts_with("special:");
             let active = if special {
-                active_special.iter().any(|active| active == &name)
+                active_specials.iter().any(|special| special == &name)
             } else {
                 active_ids.contains(&id)
             };
+            let focused = if special {
+                focused_special.as_deref() == Some(name.as_str())
+            } else {
+                focused_id == Some(id as i64)
+            };
+            // Hide workspaces that are neither occupied nor open anywhere:
+            // hidden scratchpads are permanent but should not leave a pill.
+            if !active && (special || windows <= 0) {
+                return None;
+            }
             let label = name.strip_prefix("special:").unwrap_or(&name).to_string();
             Some(WorkspaceInfo {
-                active,
-                occupied: windows > 0,
                 id,
                 name,
                 label,
+                active,
+                focused,
+                occupied: windows > 0 || active,
+                special,
             })
         })
         .collect();
-    items.sort_by_key(|workspace| (workspace.id < 0, workspace.id));
-    WorkspacesInfo { items }
+
+    items.sort_by_key(|workspace| (workspace.special, workspace.id));
+    items
 }
 
-/// Switches to a workspace, using the special-workspace name when needed.
-pub fn switch_workspace(id: i32, name: &str) {
-    let command = if id < 0 {
-        format!("dispatch workspace name:{name}")
-    } else {
-        format!("dispatch workspace {id}")
+fn focused_monitor(monitors: &serde_json::Value) -> Option<&serde_json::Value> {
+    let monitors = monitors.as_array()?;
+    monitors
+        .iter()
+        .find(|monitor| {
+            monitor
+                .get("focused")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+        })
+        .or_else(|| monitors.first())
+}
+
+fn focused_active_workspace_id(monitors: &serde_json::Value) -> Option<i64> {
+    focused_monitor(monitors)
+        .and_then(|monitor| monitor.get("activeWorkspace"))
+        .and_then(|active| active.get("id"))
+        .and_then(|id| id.as_i64())
+}
+
+/// Normal workspaces currently shown on any monitor.
+fn active_workspace_ids(monitors: &serde_json::Value) -> Vec<i32> {
+    let Some(monitors) = monitors.as_array() else {
+        return Vec::new();
     };
-    if hyprland_request(&command).is_some() {
+    monitors
+        .iter()
+        .filter_map(|monitor| {
+            monitor
+                .get("activeWorkspace")
+                .and_then(|active| active.get("id"))
+                .and_then(|id| id.as_i64())
+                .map(|id| id as i32)
+        })
+        .collect()
+}
+
+/// Special workspaces currently visible on any monitor.
+fn visible_special_workspaces(monitors: &serde_json::Value) -> Vec<String> {
+    let Some(monitors) = monitors.as_array() else {
+        return Vec::new();
+    };
+    monitors
+        .iter()
+        .filter_map(|monitor| {
+            monitor
+                .get("specialWorkspace")
+                .and_then(|special| special.get("name"))
+                .and_then(|name| name.as_str())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn focused_special_workspace_name(monitors: &serde_json::Value) -> Option<String> {
+    focused_monitor(monitors)
+        .and_then(|monitor| monitor.get("specialWorkspace"))
+        .and_then(|special| special.get("name"))
+        .and_then(|name| name.as_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// Reads the current Hyprland workspaces, sorted for display in the bar.
+///
+/// Returns an empty list when Hyprland is unavailable, so renderers simply
+/// hide the widget instead of failing.
+pub fn read_workspaces() -> WorkspacesInfo {
+    let Some(workspaces) = hyprland_json("workspaces") else {
+        return WorkspacesInfo::default();
+    };
+    let monitors = hyprland_json("monitors").unwrap_or(serde_json::Value::Null);
+    WorkspacesInfo {
+        items: workspaces_from_json(&workspaces, &monitors),
+    }
+}
+
+/// Escapes a value so it can be embedded in a Lua string literal.
+fn lua_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Switches to a workspace by its Hyprland name (e.g. `1` or `special:magic`).
+///
+/// Special workspaces are toggled, matching how Hyprland exposes scratchpads.
+pub fn switch_workspace(name: &str) {
+    if let Some(special) = name.strip_prefix("special:") {
+        if hyprland_dispatch(&format!(
+            "hl.dsp.workspace.toggle_special(\"{}\")",
+            lua_string(special)
+        )) {
+            return;
+        }
+        hyprland_dispatch(&format!("togglespecialworkspace {special}"));
         return;
     }
-    let _ = Command::new("hyprctl")
-        .args(command.split_whitespace())
-        .status();
+
+    if hyprland_dispatch(&format!(
+        "hl.dsp.focus({{ workspace = \"{}\" }})",
+        lua_string(name)
+    )) {
+        return;
+    }
+    hyprland_dispatch(&format!("workspace {name}"));
+}
+
+/// Cycles to the next/previous workspace relative to the focused one.
+pub fn cycle_workspace(up: bool) {
+    let target = if up { "e+1" } else { "e-1" };
+    if hyprland_dispatch(&format!("hl.dsp.focus({{ workspace = \"{target}\" }})")) {
+        return;
+    }
+    hyprland_dispatch(&format!("workspace {target}"));
+}
+
+/// Marks `name` as the focused workspace, keeping it occupied.
+///
+/// Other monitors keep their own active workspace; only the previously focused
+/// one stops being marked as active/focused.
+pub fn mark_workspace_active(info: &mut WorkspacesInfo, name: &str) {
+    for workspace in info.items.iter_mut() {
+        if workspace.focused {
+            workspace.focused = false;
+            workspace.active = false;
+        }
+    }
+    if let Some(workspace) = info
+        .items
+        .iter_mut()
+        .find(|workspace| workspace.name == name)
+    {
+        workspace.active = true;
+        workspace.focused = true;
+        workspace.occupied = true;
+    }
 }
 
 /// Cached package update count so the bar never blocks on network checks.
@@ -716,13 +883,20 @@ pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
 /// A single Hyprland workspace as shown by the bar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceInfo {
+    /// Numeric Hyprland workspace id (negative for special workspaces).
     pub id: i32,
     /// Raw workspace name (`1`, `special:magic`, ...).
     pub name: String,
     /// Short label shown in the pill.
     pub label: String,
+    /// The workspace is currently shown on some monitor.
     pub active: bool,
+    /// The workspace is shown on the focused monitor.
+    pub focused: bool,
+    /// The workspace has windows or is currently shown.
     pub occupied: bool,
+    /// The workspace is a special (scratchpad) workspace.
+    pub special: bool,
 }
 
 /// Workspace list shared by both bar renderers.
@@ -862,12 +1036,24 @@ impl WidgetGroup {
 pub enum WidgetAction {
     Launcher,
     ConversationToggle,
-    VolumeScroll { id: WidgetId, up: bool },
-    VolumeMute { id: WidgetId },
+    VolumeScroll {
+        id: WidgetId,
+        up: bool,
+    },
+    VolumeMute {
+        id: WidgetId,
+    },
     Alerts,
     Network,
     Bluetooth,
-    WorkspaceSwitch { id: i32, name: String },
+    /// Switch to the workspace with this Hyprland name.
+    WorkspaceClick {
+        name: String,
+    },
+    /// Cycle to the next (`up`) or previous workspace.
+    WorkspaceScroll {
+        up: bool,
+    },
     PackageRefresh,
 }
 
@@ -1019,7 +1205,9 @@ impl WidgetController {
                     .ok()
                     .and_then(|p| p.to_str().map(|s| s.to_string()))
                     .unwrap_or_else(|| "beca".to_string());
-                let _ = Command::new(exe).args(["mod", "launcher:show"]).spawn();
+                if let Ok(child) = Command::new(exe).args(["mod", "launcher:show"]).spawn() {
+                    spawn_reaping(child);
+                }
                 None
             }
             WidgetAction::ConversationToggle => {
@@ -1052,8 +1240,17 @@ impl WidgetController {
                 open_bluetooth_panel();
                 None
             }
-            WidgetAction::WorkspaceSwitch { id, name } => {
-                switch_workspace(id, &name);
+            WidgetAction::WorkspaceClick { name } => {
+                switch_workspace(&name);
+                // Hyprland can still report the previous workspace for a few
+                // milliseconds, so show the requested one right away instead of
+                // blinking an empty selection until the next sample.
+                let mut info = read_workspaces();
+                mark_workspace_active(&mut info, &name);
+                Some(WidgetUpdate::workspaces(WidgetId::Workspaces, info))
+            }
+            WidgetAction::WorkspaceScroll { up } => {
+                cycle_workspace(up);
                 Some(WidgetUpdate::workspaces(
                     WidgetId::Workspaces,
                     read_workspaces(),
@@ -1111,7 +1308,8 @@ fn show_volume_osd(id: WidgetId, info: &VolumeInfo) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+        .map(spawn_reaping);
 }
 
 fn conversation_active(slot: &Mutex<Option<Child>>) -> bool {
@@ -1263,5 +1461,129 @@ mod tests {
         let sink = RecordingSink::default();
         controller.apply_layout(&sink);
         assert_eq!(sink.values.borrow().len(), WidgetId::ALL.len() * 2);
+    }
+
+    #[test]
+    fn workspaces_parse_filter_and_sort() {
+        let json = serde_json::json!([
+            {"id": 2, "name": "2", "windows": 1},
+            {"id": 1, "name": "1", "windows": 1},
+            {"id": 5, "name": "5", "windows": 0},
+            {"name": "special:scratch", "windows": 1},
+        ]);
+        let monitors = serde_json::json!([
+            {
+                "name": "HDMI-A-1",
+                "focused": true,
+                "activeWorkspace": {"id": 2},
+                "specialWorkspace": {"name": ""}
+            },
+        ]);
+
+        // Hidden scratchpad: the special workspace gets no pill.
+        let items = workspaces_from_json(&json, &monitors);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "1");
+        assert_eq!(items[1].name, "2");
+        assert!(items[1].active);
+        assert!(items[1].focused);
+
+        // Visible scratchpad: sorted after the normal workspaces.
+        let monitors = serde_json::json!([
+            {
+                "name": "HDMI-A-1",
+                "focused": true,
+                "activeWorkspace": {"id": 2},
+                "specialWorkspace": {"name": "special:scratch"}
+            },
+        ]);
+        let items = workspaces_from_json(&json, &monitors);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].name, "special:scratch");
+        assert_eq!(items[2].label, "scratch");
+        assert!(items[2].special);
+        assert!(items[2].active);
+        assert!(items[2].focused);
+    }
+
+    #[test]
+    fn empty_active_workspace_is_kept() {
+        let json = serde_json::json!([
+            {"id": 3, "name": "3", "windows": 0},
+            {"id": 4, "name": "4", "windows": 2},
+        ]);
+        let monitors = serde_json::json!([
+            {"name": "HDMI-A-1", "focused": true, "activeWorkspace": {"id": 3}},
+        ]);
+
+        let items = workspaces_from_json(&json, &monitors);
+
+        assert_eq!(items.len(), 2);
+        assert!(items[0].active);
+        assert!(items[0].focused);
+        assert!(items[0].occupied);
+    }
+
+    #[test]
+    fn workspaces_active_on_other_monitors_are_kept() {
+        let json = serde_json::json!([
+            {"id": 1, "name": "1", "windows": 0},
+            {"id": 6, "name": "6", "windows": 2},
+            {"id": 7, "name": "7", "windows": 0},
+        ]);
+        let monitors = serde_json::json!([
+            {"name": "eDP-1", "focused": false, "activeWorkspace": {"id": 1}},
+            {"name": "HDMI-A-1", "focused": true, "activeWorkspace": {"id": 6}},
+        ]);
+
+        let items = workspaces_from_json(&json, &monitors);
+
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["1", "6"]);
+        // Empty workspace open on eDP stays visible but is not the focused one.
+        assert!(items[0].active);
+        assert!(!items[0].focused);
+        assert!(items[1].active);
+        assert!(items[1].focused);
+    }
+
+    #[test]
+    fn clicked_workspace_moves_the_focus_marker() {
+        let json = serde_json::json!([
+            {"id": 1, "name": "1", "windows": 0},
+            {"id": 2, "name": "2", "windows": 2},
+            {"id": 6, "name": "6", "windows": 1},
+            {"id": 7, "name": "7", "windows": 1},
+        ]);
+        let monitors = serde_json::json!([
+            {"name": "eDP-1", "focused": false, "activeWorkspace": {"id": 1}},
+            {"name": "HDMI-A-1", "focused": true, "activeWorkspace": {"id": 6}},
+        ]);
+        let mut info = WorkspacesInfo {
+            items: workspaces_from_json(&json, &monitors),
+        };
+
+        mark_workspace_active(&mut info, "2");
+
+        let focused: Vec<&str> = info
+            .items
+            .iter()
+            .filter(|item| item.focused)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(focused, ["2"]);
+        // The other monitor keeps its own workspace marked as active.
+        let active: Vec<&str> = info
+            .items
+            .iter()
+            .filter(|item| item.active)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(active, ["1", "2"]);
+        assert!(
+            info.items
+                .iter()
+                .any(|item| item.name == "6" && item.occupied)
+        );
     }
 }

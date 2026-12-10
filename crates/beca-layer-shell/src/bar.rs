@@ -15,7 +15,7 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, Global, LogicalPosition, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Global, LogicalPosition, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::platform::{PlatformQueue, install_platform};
 use smithay_client_toolkit::{
@@ -584,9 +584,17 @@ impl WidgetSink for TypedSink<'_> {
                 name: workspace.name.clone().into(),
                 label: workspace.label.clone().into(),
                 active: workspace.active,
+                focused: workspace.focused,
                 occupied: workspace.occupied,
+                special: workspace.special,
             })
             .collect();
+        // The 1s refresh must not replace the pill model when nothing changed:
+        // doing so rebuilds the touch areas and can swallow a click mid-press.
+        let current: Vec<WorkspaceItem> = self.bar.get_workspaces_items().iter().collect();
+        if current == items {
+            return;
+        }
         self.bar
             .set_workspaces_items(ModelRc::new(VecModel::from(items)));
     }
@@ -740,14 +748,28 @@ fn setup_callbacks(bar: &BarWindow, controller: WidgetController) {
     {
         let weak = bar.as_weak();
         let controller = controller.clone();
-        bar.on_workspace_clicked(move |id, name| {
+        bar.on_workspace_clicked(move |name| {
             apply_action(
                 weak.clone(),
                 &controller,
-                WidgetAction::WorkspaceSwitch {
-                    id,
+                WidgetAction::WorkspaceClick {
                     name: name.to_string(),
                 },
+            );
+        });
+    }
+
+    {
+        let weak = bar.as_weak();
+        let controller = controller.clone();
+        bar.on_workspace_scrolled(move |delta| {
+            if delta == 0.0 {
+                return;
+            }
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::WorkspaceScroll { up: delta > 0.0 },
             );
         });
     }

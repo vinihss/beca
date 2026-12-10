@@ -68,7 +68,9 @@ impl WidgetSink for InterpreterSink<'_> {
                         Value::String(workspace.label.clone().into()),
                     ),
                     ("active".to_string(), Value::Bool(workspace.active)),
+                    ("focused".to_string(), Value::Bool(workspace.focused)),
                     ("occupied".to_string(), Value::Bool(workspace.occupied)),
+                    ("special".to_string(), Value::Bool(workspace.special)),
                 ]))
             })
             .collect();
@@ -224,25 +226,33 @@ fn bind_callbacks(app: &ComponentInstance, controller: WidgetController) {
         let weak = app.as_weak();
         let controller = controller.clone();
         let _ = app.set_callback("workspace-clicked", move |args| {
-            let id = args
-                .first()
-                .and_then(|value| match value {
-                    Value::Number(number) => Some(*number as i32),
-                    _ => None,
-                })
-                .unwrap_or(0);
             let name = args
-                .get(1)
+                .first()
                 .and_then(|value| match value {
                     Value::String(name) => Some(name.to_string()),
                     _ => None,
                 })
                 .unwrap_or_default();
             if let Some(app) = weak.upgrade() {
+                apply_action(&app, &controller, WidgetAction::WorkspaceClick { name });
+            }
+            Value::Void
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let controller = controller.clone();
+        let _ = app.set_callback("workspace-scrolled", move |args| {
+            let delta = scroll_delta(args);
+            if delta == 0.0 {
+                return Value::Void;
+            }
+            if let Some(app) = weak.upgrade() {
                 apply_action(
                     &app,
                     &controller,
-                    WidgetAction::WorkspaceSwitch { id, name },
+                    WidgetAction::WorkspaceScroll { up: delta > 0.0 },
                 );
             }
             Value::Void

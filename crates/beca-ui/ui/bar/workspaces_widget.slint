@@ -5,45 +5,94 @@ export struct WorkspaceItem {
     name: string,
     label: string,
     active: bool,
+    focused: bool,
     occupied: bool,
+    special: bool,
+}
+
+// Compact, clickable workspace pill used by the bar.
+//
+// Three fills keep the monitor state readable at a glance:
+// - focused workspace (focused monitor) -> orange accent;
+// - workspace open on another monitor   -> purple primary container;
+// - occupied but not open               -> surface variant.
+component WorkspacePill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <bool> focused: false;
+    in property <bool> occupied: false;
+    callback clicked;
+    callback scrolled(float);
+
+    min-width: 20px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.active
+        ? (root.focused ? Theme.workspace-focused : Theme.m3-primary-container)
+        : (root.occupied ? Theme.m3-surface-variant : transparent);
+    border-width: root.active || root.occupied ? 0px : 1px;
+    border-color: Theme.m3-outline-variant;
+
+    // Hover/press affordance shared with the other pill controls.
+    state-layer := Rectangle {
+        border-radius: parent.border-radius;
+        background: touch.pressed ? Theme.m3-on-surface
+            : (touch.has-hover ? Theme.m3-on-surface : transparent);
+        opacity: touch.has-hover ? (touch.pressed ? Theme.m3-state-pressed : Theme.m3-state-hover) : 0;
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        padding-left: 7px;
+        padding-right: 7px;
+        Text {
+            text: root.label;
+            color: root.active
+                ? (root.focused ? Theme.workspace-focused-text : Theme.m3-on-primary-container)
+                : (root.occupied ? Theme.m3-on-surface : Theme.m3-on-surface-variant);
+            font-size: 11px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        scroll-event(event) => {
+            if (event.delta-y != 0) {
+                root.scrolled(event.delta-y / 1px);
+                return accept;
+            }
+            reject
+        }
+    }
 }
 
 export component WorkspacesWidget inherits Rectangle {
     in property <[WorkspaceItem]> items: [];
-    callback workspace-clicked(int, string);
+    callback workspace-clicked(string);
+    callback workspace-scrolled(float);
 
-    min-width: 32px;
     min-height: 24px;
     background: transparent;
 
     HorizontalLayout {
         alignment: center;
-        padding-left: 4px;
-        padding-right: 4px;
         spacing: 2px;
+        // Keep the pills vertically centered for any bar height.
+        padding-top: max(0px, (parent.height - 22px) / 2);
+        padding-bottom: max(0px, (parent.height - 22px) / 2);
 
-        for item in root.items : Rectangle {
-            min-width: 22px;
-            height: 21px;
-            border-radius: 6px;
-            background: item.active
-                ? Theme.m3-primary
-                : (item.occupied ? Theme.m3-surface-container-high : transparent);
-
-            TouchArea {
-                clicked => { root.workspace-clicked(item.id, item.name); }
-            }
-
-            Text {
-                text: item.label;
-                color: item.active
-                    ? Theme.m3-on-primary
-                    : (item.occupied ? Theme.m3-on-surface : Theme.m3-on-surface-variant);
-                font-size: 11px;
-                font-weight: item.active ? 700 : 500;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        for item in root.items : WorkspacePill {
+            label: item.label;
+            active: item.active;
+            focused: item.focused;
+            occupied: item.occupied;
+            clicked => { root.workspace-clicked(item.name); }
+            scrolled(delta) => { root.workspace-scrolled(delta); }
         }
     }
 }
