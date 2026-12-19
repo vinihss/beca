@@ -36,16 +36,30 @@ status_transcribing = "Transcribing..."
 status_responding = "Thinking..."
 status_speaking = "Speaking..."
 
+[modules.voice.wake]
+# Always-on wake word listener inside the resident voice server.
+# Say the phrase plus your question in the same utterance:
+#   "olá mefisto, que horas são?"
+# The orb appears, transcribes, answers and speaks the response.
+enabled = false
+phrase = "olá mefisto"
+aliases = ["ola mefisto", "olá me fisto", "ola me fisto"]
+# If only the wake phrase is spoken, the orb waits this long for a follow-up question.
+followup_timeout_ms = 8000
+
 [modules.ai]
-# AI prompt (bottom) + persistent conversation sidebar (left)
+# AI prompt (bottom, centered) + persistent conversation sidebar (left)
 enabled = true
 url = "http://127.0.0.1:8787"                # OpenAI-compatible endpoint
 model = "openrouter/openrouter/free"
 system_prompt = ""
 max_messages = 40
-prompt_height = 72
+prompt_width = 900
+prompt_height = 96
 sidebar_width = 380
+sidebar_height = 700
 margin = 12
+# Prompt/chat are moveable and resizable at runtime (geometry is not persisted yet).
 # Session state: $XDG_STATE_HOME/beca/ai/session.json
 
 # [modules.launcher]

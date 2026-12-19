@@ -26,7 +26,7 @@
 - **`crates/beca-bar`**: `show.rs` (window fallback), `hyprland.rs` (geometry). Widget readers/actions now live in `beca-widgets`.
 - **`crates/beca-launcher`**: resident launcher server, Lua bridge and UI wiring.
 - **`crates/beca-voice`**: voice sessions, quick/converse, transcribe and resident server.
-- **`crates/beca-ai`**: prompt inferior + sidebar esquerda de histórico, sessões persistentes e cliente SSE do agente.
+- **`crates/beca-ai`**: prompt inferior (centralizado, colado na barra, multilinha) + sidebar esquerda de histórico; ambos móveis/redimensionáveis em runtime; sessões persistentes e cliente SSE do agente.
 - **`crates/beca-core`**: `config.rs` (XDG/paths/load/merge), `bar.rs` (`BarProperties`, shared by both bar renderers), `theme.rs`, `error.rs`, `lua.rs`+`lua/{runtime,bridge,runner}.rs` (`beca.*` API, XDG scripts + fallback, `on_load`/`on_unload` hooks).
 - **`crates/beca-apps`**: `desktop_entry.rs` + `indexer.rs` (discovery/launch `.desktop`).
 - **`crates/beca-ui`**: `ui/` (kit: `Theme` in-out, `SearchWindow`, `VoiceCaptureWindow`, `bar/`, `voice/`, `components/`), `src/{lib,ui_loader,theme}.rs` + `src/voice/` (capture/transcribe/quick/streaming/view).
@@ -46,3 +46,6 @@
 - **`--hold` vs pipe**: pipe = stdout+exit (binds), no `--hold`. STT daemon `POST /transcribe` → `{ "text" }` (default `127.0.0.1:4100`, `VOICE_DAEMON_URL`).
 - **Slint**: only `Window` generates a Rust struct; Rust bindings come from `ui/rust_bindings.slint` (Windows + `Theme`), while `library.slint` keeps the full export set for the runtime interpreter and the catalog — this avoids codegen warnings without changing runtime component resolution.
 - **Scripts:** Lua 5.4. Global `beca.*` namespace. `beca` loads `<mod>.lua` from `$XDG_CONFIG_HOME/beca/scripts/` with embedded fallback.
+- **Bar widgets:** readers shell out (`bluetoothctl`, `nmcli`, `wpctl`, ...) on the bar thread. Never add a blocking read there: `bluetoothctl` waits for D-Bus activation of `bluetoothd` (tens of seconds after boot) and kept the top bar from ever mapping its layer surface. Use `run_capture` (timeout) or a background cache like `read_bluetooth`/`read_package_updates`, and keep the initial `sample_all` after `layer.commit()`.
+- **Reserved area:** layer-shell bars already reserve space via their exclusive zone, so `clear_reserved` subtracts the mapped `beca-bar` layers before rewriting the monitor config; otherwise every `bar:show-*` freezes the layer part into the config and the bars drift away from the screen edge.
+- **Wake word:** `match_wake_phrase` casa a frase inteira, aliases, versões sem a saudação (o STT erra "olá" com frequência) e por similaridade. O listener acompanha a fonte de entrada padrão (`pactl get-default-source`) e reabre a captura quando ela muda, além de reiniciar se os frames pararem por 5 s — sem isso ele fica preso no microfone que era padrão quando subiu.

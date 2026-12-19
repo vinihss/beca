@@ -23,7 +23,7 @@ const VAD_THRESHOLD: f32 = 0.6;
 const ONSET_FRAMES: u32 = 3;
 const OFFSET_FRAMES: u32 = 28;
 const MAX_UTTERANCE_SECONDS: usize = 30;
-const PRE_UTTERANCE_FRAMES: usize = 4;
+const PRE_UTTERANCE_FRAMES: usize = 12;
 
 fn converse_ctl_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -85,7 +85,7 @@ fn drain_channel(rx: &Receiver<Vec<f32>>) {
     while rx.try_recv().is_ok() {}
 }
 
-fn build_frame_stream(
+pub(crate) fn build_frame_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
@@ -152,7 +152,7 @@ fn build_frame_stream(
     .map_err(|e| e.to_string())
 }
 
-struct VadEngine {
+pub(crate) struct VadEngine {
     detector: earshot::Detector,
     pending: Vec<f32>,
     pre_ring: Vec<[f32; FRAME_SAMPLES]>,
@@ -163,13 +163,13 @@ struct VadEngine {
     max_utterance_samples: usize,
 }
 
-enum VadOutput {
+pub(crate) enum VadOutput {
     Continue,
     Endpoint(Vec<f32>),
 }
 
 impl VadEngine {
-    fn new(sample_rate: u32) -> Self {
+    pub(crate) fn new(sample_rate: u32) -> Self {
         Self {
             detector: earshot::Detector::new(earshot::DefaultPredictor::new()),
             pending: Vec::with_capacity(FRAME_SAMPLES * 2),
@@ -182,7 +182,7 @@ impl VadEngine {
         }
     }
 
-    fn reset_to_listening(&mut self) {
+    pub(crate) fn reset_to_listening(&mut self) {
         self.detector.reset();
         self.pending.clear();
         self.pre_ring.clear();
@@ -192,7 +192,7 @@ impl VadEngine {
         self.in_speech = false;
     }
 
-    fn push_chunk(&mut self, chunk: &[f32]) -> VadOutput {
+    pub(crate) fn push_chunk(&mut self, chunk: &[f32]) -> VadOutput {
         self.pending.extend_from_slice(chunk);
         let mut endpoint: Option<Vec<f32>> = None;
         while self.pending.len() >= FRAME_SAMPLES {
@@ -488,5 +488,199 @@ pub fn run_conversation(
     let _ = fs::remove_file(converse_ctl_path());
     stop_flag.store(true, Ordering::Relaxed);
 
+    Ok(())
+}
+
+fn wake_utterance_path() -> PathBuf {
+    std::env::temp_dir().join(format!("beca-wake-followup-{}.wav", std::process::id()))
+}
+
+/// Listens for a single follow-up utterance while showing the listening orb.
+/// Returns `Ok(None)` on timeout or cancellation.
+fn listen_one_utterance(
+    base_url: &str,
+    timeout_ms: u64,
+    stop: &Arc<AtomicBool>,
+    weak: &slint_interpreter::Weak<slint_interpreter::ComponentInstance>,
+) -> Result<Option<String>, String> {
+    let device = {
+        let host = cpal::default_host();
+        host.default_input_device()
+            .ok_or_else(|| "no capture device (microphone not found)".to_string())?
+    };
+    let (config, sample_format) = capture::pick_input_config(&device)?;
+    let sample_rate = config.sample_rate.0;
+    let (tx, rx) = sync_channel::<Vec<f32>>(64);
+    let stream = build_frame_stream(&device, &config, sample_format, tx)?;
+    stream.play().map_err(|e| e.to_string())?;
+    let _stream = Rc::new(stream);
+
+    let mut vad = VadEngine::new(sample_rate);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut last_level_ui = Instant::now() - Duration::from_millis(200);
+    let path = wake_utterance_path();
+
+    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let wait = remaining.min(Duration::from_millis(120));
+        let chunk = match rx.recv_timeout(wait) {
+            Ok(c) => c,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if last_level_ui.elapsed() >= Duration::from_millis(70) {
+            let rms = (chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len().max(1) as f32).sqrt();
+            set_level(weak, (rms / 0.085).min(1.0));
+            last_level_ui = Instant::now();
+        }
+        if let VadOutput::Endpoint(samples) = vad.push_chunk(&chunk) {
+            if samples.len() < (sample_rate as usize) * 3 / 10 {
+                vad.reset_to_listening();
+                drain_channel(&rx);
+                continue;
+            }
+            set_status(weak, "Transcribing...", "#7aa2f7");
+            if let Err(e) = capture::write_wav(&path, &samples, 1, sample_rate) {
+                eprintln!("[beca-wake] wav failed: {e}");
+                set_status(weak, "Listening...", "#7aa2f7");
+                vad.reset_to_listening();
+                drain_channel(&rx);
+                continue;
+            }
+            let result = transcribe::transcribe(base_url, &path);
+            let _ = fs::remove_file(&path);
+            match result {
+                Ok(text) if !text.trim().is_empty() => return Ok(Some(text.trim().to_string())),
+                Ok(_) => {
+                    set_status(weak, "Listening...", "#7aa2f7");
+                    vad.reset_to_listening();
+                    drain_channel(&rx);
+                }
+                Err(e) => {
+                    eprintln!("[beca-wake] transcribe failed: {e}");
+                    set_status(weak, "Transcription failed", "#f7768e");
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// One-shot orb session used by the resident wake-word listener: shows the
+/// orb, optionally listens for a follow-up question, answers via LLM/TTS and
+/// closes itself, returning control to the idle wake listener.
+pub fn run_wake_reply(
+    base_url: &str,
+    respond_cfg: RespondConfig,
+    theme: VoiceTheme,
+    question: Option<String>,
+    followup_timeout_ms: u64,
+) -> Result<(), String> {
+    let app = ui_loader::create("ConversationOrb").map_err(|e| e.to_string())?;
+    ui_loader::apply_theme_global(&app, &theme);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let weak_quit = app.as_weak();
+    let stop_cb = stop_flag.clone();
+    let _ = app.set_callback("quit-orb", move |_args| {
+        stop_cb.store(true, Ordering::Relaxed);
+        if let Some(app) = weak_quit.upgrade() {
+            let _ = app.set_property("reveal", Value::Bool(false));
+        }
+        let weak_exit = weak_quit.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(260));
+            let _ = weak_exit.upgrade_in_event_loop(|app| {
+                let _ = app.hide().ok();
+            });
+            thread::sleep(Duration::from_millis(60));
+            ui_loader::quit_event_loop();
+        });
+        Value::Void
+    });
+
+    ui_loader::show(&app).map_err(|e| e.to_string())?;
+    let weak_reveal = app.as_weak();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        let _ = weak_reveal.upgrade_in_event_loop(|app| {
+            let _ = app.set_property("reveal", Value::Bool(true));
+        });
+    });
+
+    let weak = app.as_weak();
+    let initial_question = question
+        .map(|q| q.trim().to_string())
+        .filter(|q| !q.is_empty());
+    let had_question = initial_question.is_some();
+    if let Some(q) = &initial_question {
+        set_transcript(&weak, q);
+        set_status(&weak, "Thinking...", "#e0af68");
+        eprintln!("[beca-wake] you said: {q}");
+    } else {
+        set_status(&weak, "Listening...", "#7aa2f7");
+    }
+    let base_url = base_url.to_string();
+    let stop = stop_flag.clone();
+    let respond_cfg = respond_cfg.clone();
+    thread::spawn(move || {
+        let mut text = initial_question;
+        if text.is_none() {
+            match listen_one_utterance(&base_url, followup_timeout_ms, &stop, &weak) {
+                Ok(Some(q)) => text = Some(q),
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("[beca-wake] follow-up listen failed: {e}");
+                    set_status(&weak, "Microphone error", "#f7768e");
+                    thread::sleep(Duration::from_millis(1200));
+                }
+            }
+        }
+
+        if let Some(q) = text {
+            if !stop.load(Ordering::Relaxed) {
+                if !had_question {
+                    set_transcript(&weak, &q);
+                    set_status(&weak, "Thinking...", "#e0af68");
+                    eprintln!("[beca-wake] you said: {q}");
+                }
+                match capture::generate_response_streaming(
+                    &q,
+                    &respond_cfg,
+                    &base_url,
+                    &stop,
+                    &weak,
+                ) {
+                    Ok(_) => {
+                        if !stop.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(1200));
+                        }
+                    }
+                    Err(e) if e == "cancelled" => {}
+                    Err(e) => {
+                        eprintln!("[beca-wake] respond failed: {e}");
+                        set_status(&weak, "Error: response failed", "#f7768e");
+                        thread::sleep(Duration::from_millis(1500));
+                    }
+                }
+            }
+        }
+
+        if !stop.load(Ordering::Relaxed) {
+            stop.store(true, Ordering::Relaxed);
+            let weak_hide = weak.clone();
+            let _ = weak_hide.upgrade_in_event_loop(|app| {
+                let _ = app.set_property("reveal", Value::Bool(false));
+            });
+            thread::sleep(Duration::from_millis(300));
+            let _ = weak.upgrade_in_event_loop(|app| {
+                let _ = app.hide().ok();
+            });
+            ui_loader::quit_event_loop();
+        }
+    });
+
+    ui_loader::run_event_loop()?;
+    stop_flag.store(true, Ordering::Relaxed);
     Ok(())
 }

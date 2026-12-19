@@ -9,6 +9,12 @@ use crate::{
 };
 
 /// Frees the Hyprland reserved area previously used by a bar.
+///
+/// `hyprctl monitors` reports the *effective* reserved area: the monitor config
+/// plus the exclusive zones of mapped layer surfaces. Writing that value back as
+/// config would freeze the layer part, and the next bar would reserve it again —
+/// each `bar:show-*`/`stop-*` pushes the bars further from the screen edge. The
+/// layer part is subtracted so only the config part is preserved.
 pub fn clear_reserved(position: &str) {
     let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() else {
         return;
@@ -18,6 +24,8 @@ pub fn clear_reserved(position: &str) {
     }
     let monitors: Vec<Value> =
         serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap_or_default();
+    let bounds = monitor_vertical_bounds();
+    let layer = layer_reserved_heights(&bounds);
     for monitor in monitors {
         let Some(name) = monitor.get("name").and_then(|value| value.as_str()) else {
             continue;
@@ -39,10 +47,13 @@ pub fn clear_reserved(position: &str) {
             .and_then(|array| array.get(3))
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
+        let (layer_top, layer_bottom) = layer.get(name).copied().unwrap_or((0, 0));
+        let config_top = (top - layer_top).max(0);
+        let config_bottom = (bottom - layer_bottom).max(0);
         let (new_top, new_bottom) = match position {
-            "top" => (0, bottom),
-            "bottom" => (top, 0),
-            _ => (top, bottom),
+            "top" => (0, config_bottom),
+            "bottom" => (config_top, 0),
+            _ => (config_top, config_bottom),
         };
         if new_top == top && new_bottom == bottom {
             continue;
@@ -52,6 +63,56 @@ pub fn clear_reserved(position: &str) {
         );
         let _ = Command::new("hyprctl").args(["eval", &lua]).status();
     }
+}
+
+/// Heights reserved by mapped `beca-bar` layer surfaces, per monitor and side.
+///
+/// Layer-shell bars reserve their space through the layer surface exclusive
+/// zone, so this is the part of `reserved` the monitor config must not adopt.
+fn layer_reserved_heights(bounds: &HashMap<String, (i64, i64)>) -> HashMap<String, (i64, i64)> {
+    let mut sums: HashMap<String, (i64, i64)> = HashMap::new();
+    let Ok(out) = Command::new("hyprctl").args(["layers", "-j"]).output() else {
+        return sums;
+    };
+    if !out.status.success() {
+        return sums;
+    }
+    let Ok(layers) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return sums;
+    };
+    for (monitor_name, monitor) in layers.as_object().into_iter().flatten() {
+        let (monitor_y, monitor_height) = bounds
+            .get(monitor_name)
+            .copied()
+            .unwrap_or((0, i64::MAX / 4));
+        let Some(levels) = monitor.get("levels").and_then(|value| value.as_object()) else {
+            continue;
+        };
+        let entry = sums.entry(monitor_name.clone()).or_insert((0, 0));
+        for layer in levels
+            .values()
+            .filter_map(|value| value.as_array())
+            .flatten()
+        {
+            if layer.get("namespace").and_then(|value| value.as_str()) != Some("beca-bar") {
+                continue;
+            }
+            let y = layer.get("y").and_then(|value| value.as_i64()).unwrap_or(0);
+            let height = layer.get("h").and_then(|value| value.as_i64()).unwrap_or(0);
+            if height <= 0 {
+                continue;
+            }
+            // `hyprctl layers` reports global coordinates; monitors can be
+            // stacked, so compare against this monitor's own bounds.
+            let local_y = y - monitor_y;
+            if local_y + height / 2 < monitor_height / 2 {
+                entry.0 += height;
+            } else {
+                entry.1 += height;
+            }
+        }
+    }
+    sums
 }
 
 /// Vertical bounds of each monitor, keyed by output name.

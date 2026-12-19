@@ -18,10 +18,30 @@ fn runtime_path(name: &str) -> PathBuf {
     }
 }
 
+/// Resolves the `beca` executable to spawn module processes with.
+///
+/// After an atomic upgrade (`cp beca.new && mv beca.new beca`) the running
+/// daemon's `current_exe` points at the unlinked inode, reported as
+/// `<path> (deleted)`. Spawning that path fails with ENOENT, so the suffix is
+/// stripped to reuse the freshly installed binary.
+fn beca_executable() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.exists() {
+            return exe;
+        }
+        if let Some(path) = exe.to_string_lossy().strip_suffix(" (deleted)") {
+            let installed = PathBuf::from(path);
+            if installed.exists() {
+                return installed;
+            }
+        }
+    }
+    PathBuf::from("beca")
+}
+
 /// Spawns `beca mod --local <target>` with the daemon bypass flag set.
 pub fn spawn_local_mod(target: &str, args: &[String]) -> Result<u32, String> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("beca"));
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(beca_executable());
     cmd.env("BECA_NO_DAEMON", "1");
     cmd.arg("mod").arg("--local").arg(target);
     cmd.args(args);
@@ -95,6 +115,19 @@ pub fn send_launcher_control(cmd: &str) -> Result<(), String> {
 
 pub fn send_voice_control(cmd: &str) -> Result<(), String> {
     send_control(&voice_ctl_path(), cmd)
+}
+
+/// Sends a control command to the resident voice server and waits for its
+/// one-line response (used by runtime wake-word toggles).
+pub fn send_voice_control_read(cmd: &str) -> Result<String, String> {
+    let mut stream = UnixStream::connect(voice_ctl_path()).map_err(|error| error.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    writeln!(stream, "{cmd}").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut line).map_err(|error| error.to_string())?;
+    Ok(line.trim().to_string())
 }
 
 pub fn send_ai_control(cmd: &str) -> Result<(), String> {

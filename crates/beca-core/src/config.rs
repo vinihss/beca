@@ -359,6 +359,7 @@ pub struct VoiceModuleConfig {
 
     pub llm_model: String,
     pub ui: VoiceUiConfig,
+    pub wake: VoiceWakeConfig,
 }
 
 impl Default for VoiceModuleConfig {
@@ -377,6 +378,31 @@ impl Default for VoiceModuleConfig {
             llm_url: "http://127.0.0.1:8787".into(),
             llm_model: "openrouter/openrouter/free".into(),
             ui: VoiceUiConfig::default(),
+            wake: VoiceWakeConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceWakeConfig {
+    pub enabled: bool,
+    pub phrase: String,
+    pub aliases: Vec<String>,
+    pub followup_timeout_ms: u64,
+}
+
+impl Default for VoiceWakeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            phrase: "olá mefisto".into(),
+            aliases: vec![
+                "ola mefisto".into(),
+                "olá me fisto".into(),
+                "ola me fisto".into(),
+            ],
+            followup_timeout_ms: 8000,
         }
     }
 }
@@ -389,8 +415,10 @@ pub struct AiModuleConfig {
     pub model: String,
     pub system_prompt: String,
     pub max_messages: usize,
+    pub prompt_width: u32,
     pub prompt_height: u32,
     pub sidebar_width: u32,
+    pub sidebar_height: u32,
     pub margin: u32,
 }
 
@@ -402,8 +430,10 @@ impl Default for AiModuleConfig {
             model: "openrouter/openrouter/free".into(),
             system_prompt: String::new(),
             max_messages: 40,
-            prompt_height: 72,
+            prompt_width: 900,
+            prompt_height: 96,
             sidebar_width: 380,
+            sidebar_height: 700,
             margin: 12,
         }
     }
@@ -493,9 +523,129 @@ pub fn load_with_paths(paths: BecaPaths) -> Resolved {
     }
 }
 
+/// Persists `[modules.voice.wake].enabled` in the user's config file without
+/// rewriting unrelated sections or comments.
+pub fn set_voice_wake_enabled(enabled: bool) -> Result<(), String> {
+    let paths = BecaPaths::resolve();
+    set_voice_wake_enabled_in(&paths.config_file, enabled)
+}
+
+pub fn set_voice_wake_enabled_in(path: &Path, enabled: bool) -> Result<(), String> {
+    let content = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let value = if enabled { "true" } else { "false" };
+    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+    let mut section_start: Option<usize> = None;
+    let mut section_end = lines.len();
+    let mut in_wake = false;
+    let mut replaced = false;
+
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_wake {
+                section_end = index;
+                break;
+            }
+            if trimmed == "[modules.voice.wake]" {
+                in_wake = true;
+                section_start = Some(index);
+            }
+            continue;
+        }
+        if !in_wake {
+            continue;
+        }
+        let after_key = trimmed
+            .strip_prefix("enabled")
+            .map(str::trim_start)
+            .unwrap_or("");
+        if after_key.starts_with('=') {
+            lines[index] = format!("enabled = {value}");
+            replaced = true;
+            break;
+        }
+    }
+
+    if section_start.is_some() {
+        if !replaced {
+            let insert_at = section_end.min(lines.len());
+            lines.insert(insert_at, format!("enabled = {value}"));
+        }
+    } else {
+        lines.push(String::new());
+        lines.push("[modules.voice.wake]".into());
+        lines.push(format!("enabled = {value}"));
+    }
+
+    let mut out = lines.join("\n");
+    out.push('\n');
+    fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_wake_config_defaults_and_overrides() {
+        let cfg = Config::default();
+        assert!(!cfg.modules.voice.wake.enabled);
+        assert_eq!(cfg.modules.voice.wake.phrase, "olá mefisto");
+        assert_eq!(cfg.modules.voice.wake.followup_timeout_ms, 8000);
+
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.voice.wake]
+enabled = true
+phrase = "oi mefisto"
+aliases = ["oi mefisto"]
+followup_timeout_ms = 5000
+"#,
+        )
+        .expect("wake config should parse");
+        assert!(cfg.modules.voice.wake.enabled);
+        assert_eq!(cfg.modules.voice.wake.phrase, "oi mefisto");
+        assert_eq!(cfg.modules.voice.wake.aliases, vec!["oi mefisto"]);
+        assert_eq!(cfg.modules.voice.wake.followup_timeout_ms, 5000);
+    }
+
+    #[test]
+    fn persist_voice_wake_toggles_existing_section() {
+        let dir = std::env::temp_dir().join(format!("beca-config-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "[modules.voice]\nenabled = true\n\n[modules.voice.wake]\nphrase = \"oi\"\n\n[modules.ai]\nenabled = true\n",
+        )
+        .unwrap();
+        set_voice_wake_enabled_in(&path, true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[modules.voice.wake]"));
+        assert!(text.contains("enabled = true"));
+        assert!(text.contains("phrase = \"oi\""));
+        assert!(text.contains("[modules.ai]\nenabled = true"));
+        set_voice_wake_enabled_in(&path, false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("enabled = false"));
+        assert!(text.contains("phrase = \"oi\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_voice_wake_appends_missing_section() {
+        let dir =
+            std::env::temp_dir().join(format!("beca-config-test-append-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "[modules.voice]\nenabled = true\n").unwrap();
+        set_voice_wake_enabled_in(&path, true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[modules.voice.wake]\nenabled = true"));
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert!(parsed.modules.voice.wake.enabled);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn bar_sections_use_begin_center_end() {

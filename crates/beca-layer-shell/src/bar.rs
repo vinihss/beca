@@ -215,6 +215,15 @@ impl BarState {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
 
+        // Sample only after the initial commit: widget readers shell out to
+        // external tools, and a slow one must not delay the surface mapping
+        // (`bluetoothctl` can wait tens of seconds for D-Bus activation right
+        // after boot).
+        {
+            let sink = TypedSink { bar: &bar };
+            self.controller.sample_all(&sink);
+        }
+
         let pool = SlotPool::new(800 * self.height as usize * 4, &self.shm)
             .map_err(|e| format!("shm pool: {e}"))?;
 
@@ -614,7 +623,6 @@ fn configure_bar(
 
     let sink = TypedSink { bar };
     controller.apply_layout(&sink);
-    controller.sample_all(&sink);
 
     bar.set_launcher_label(widgets.launcher.label.clone().into());
     bar.set_begin_align(cfg.begin_align.clone().into());

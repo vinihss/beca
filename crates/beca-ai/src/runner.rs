@@ -41,6 +41,7 @@ type HistoryWeak = Weak<AiHistoryWindow>;
 
 pub fn run(resident: bool) -> Result<()> {
     let cfg = beca_core::config::load().config.modules.ai.clone();
+    let monitor = focused_monitor();
     let queue: Rc<RefCell<VecDeque<Rc<MinimalSoftwareWindow>>>> =
         Rc::new(RefCell::new(VecDeque::new()));
     beca_layer_shell::install_platform(queue.clone());
@@ -201,11 +202,14 @@ pub fn run(resident: bool) -> Result<()> {
         quit.clone(),
         visible,
         beca_layer_shell::AiSurfaceOptions {
+            prompt_width: cfg.prompt_width,
             prompt_height: cfg.prompt_height,
             sidebar_width: cfg.sidebar_width,
-            sidebar_height: 700,
+            sidebar_height: cfg.sidebar_height,
             margin: cfg.margin,
-            output_name: focused_monitor_name(),
+            output_name: monitor.as_ref().map(|m| m.name.clone()),
+            output_width: monitor.as_ref().map(|m| m.width).unwrap_or(1920),
+            output_height: monitor.as_ref().map(|m| m.height).unwrap_or(1080),
         },
     );
     quit.store(true, Ordering::Relaxed);
@@ -323,19 +327,33 @@ fn apply_theme(prompt: &AiPromptWindow, history: &AiHistoryWindow) {
     tokens.apply_typed(&beca_ui::Theme::get(history));
 }
 
-fn focused_monitor_name() -> Option<String> {
+struct FocusedMonitor {
+    name: String,
+    width: u32,
+    height: u32,
+}
+
+fn focused_monitor() -> Option<FocusedMonitor> {
     let output = std::process::Command::new("hyprctl")
         .args(["monitors", "-j"])
         .output()
         .ok()?;
     let monitors: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).ok()?;
-    monitors
+    let monitor = monitors
         .into_iter()
-        .find(|monitor| monitor.get("focused").and_then(|value| value.as_bool()) == Some(true))
-        .and_then(|monitor| {
-            monitor
-                .get("name")
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        })
+        .find(|monitor| monitor.get("focused").and_then(|value| value.as_bool()) == Some(true))?;
+    let name = monitor.get("name")?.as_str()?.to_string();
+    let width = monitor
+        .get("width")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(1920) as u32;
+    let height = monitor
+        .get("height")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(1080) as u32;
+    Some(FocusedMonitor {
+        name,
+        width,
+        height,
+    })
 }

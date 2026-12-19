@@ -25,8 +25,8 @@ pub fn module_info(name: &str) -> Option<String> {
     match name {
         "ai" => Some(
             "module: ai\n\
-             description: AI prompt (bottom) with persistent conversation sidebar (left)\n\
-             config: [modules.ai] url/model/system_prompt/max_messages/prompt_height/sidebar_width/margin\n\
+             description: AI prompt (bottom, centered) with persistent conversation sidebar (left)\n\
+             config: [modules.ai] url/model/system_prompt/max_messages/prompt_width/prompt_height/sidebar_width/sidebar_height/margin\n\
              actions:\n\
                show                Show prompt and history\n\
                toggle              Show/hide prompt and history\n\
@@ -38,7 +38,7 @@ pub fn module_info(name: &str) -> Option<String> {
                stop|quit           Stop AI resident\n\
              shortcut: SUPER+A (Hyprland bind -> `beca mod ai:toggle`)\n\
              state: $XDG_STATE_HOME/beca/ai/session.json\n\
-             info                Show this info"
+             note: prompt/chat can be moved and resized at runtime (geometry not persisted yet)"
                 .to_string(),
         ),
         "alert" => Some(
@@ -110,7 +110,11 @@ pub fn module_info(name: &str) -> Option<String> {
                converse            Live conversation (VAD/STT/LLM/TTS)\n\
                serve               Run voice resident server\n\
                transcribe -i <wav> Transcribe audio file\n\
+               wake on|off|toggle|status  Control always-on wake word (resident)\n\
                info                Show this info\n\
+             config: [modules.voice.wake] enabled/phrase/aliases/followup_timeout_ms\n\
+             note: with wake enabled, say the phrase + question in one utterance\n\
+                   (e.g. \"olá mefisto, que horas são?\") to open the orb and get an answer\n\
              flags: --hold, --respond/--assist/--tts, --no-respond, -i/--input, -o/--output, --run"
                 .to_string(),
         ),

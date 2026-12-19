@@ -111,6 +111,7 @@ export component AiHistoryWindow inherits Window {
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.card-border;
+            clip: true;
 
             if root.messages.length == 0 : Text {
                 text: "Nenhuma conversa nesta sessão.";
@@ -167,6 +168,21 @@ export component AiHistoryWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+            // Resize grip (visual only; resize handled by layer-shell backend).
+            Rectangle {
+                x: parent.width - 18px;
+                y: parent.height - 18px;
+                width: 14px;
+                height: 14px;
+                Text {
+                    text: "⋱";
+                    color: Theme.text-strong.with-alpha(0.30);
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
         }

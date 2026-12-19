@@ -556,6 +556,7 @@ dependencies = [
  "beca-core",
  "beca-layer-shell",
  "beca-ui",
+ "serde_json",
  "slint",
  "slint-interpreter",
 ]

@@ -288,15 +288,18 @@ UI parameter overrides injected as props without recompile:
 - `status_speaking` — Speaking status text
 
 #### `[modules.ai]`
-AI prompt and persistent conversation sidebar:
+AI prompt (bottom, centered) and persistent conversation sidebar (left):
 - `enabled` — Whether AI module is active
 - `url` — OpenAI-compatible endpoint
 - `model` — Model identifier
 - `system_prompt` — System prompt text
 - `max_messages` — Maximum conversation history
-- `prompt_height` — Height of prompt area
-- `sidebar_width` — Width of sidebar
-- `margin` — Margin around UI elements
+- `prompt_width` — Initial prompt width (also resizable at runtime)
+- `prompt_height` — Initial prompt height (also resizable at runtime)
+- `sidebar_width` — Initial history sidebar width (also resizable at runtime)
+- `sidebar_height` — Initial history sidebar height (also resizable at runtime)
+- `margin` — Margin used for initial placement
+- Runtime note: prompt/chat can be moved and resized by dragging (geometry is not persisted yet)
 
 #### `[bar.top]` / `[bar.bottom]`
 Bar configuration per position. Supported positions: `top` | `bottom`.

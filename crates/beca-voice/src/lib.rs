@@ -349,6 +349,61 @@ fn run_voice_converse(args: &[String]) -> Result<()> {
     run_converse_session(args)
 }
 
+fn wake_options_from_voice(
+    voice: &beca_core::config::VoiceModuleConfig,
+) -> beca_ui::voice::WakeOptions {
+    beca_ui::voice::WakeOptions::new(
+        voice.daemon_url.clone(),
+        voice.wake.phrase.clone(),
+        voice.wake.aliases.clone(),
+    )
+}
+
+fn run_wake_reply_session(event: beca_ui::voice::WakeEvent) {
+    let resolved = beca_core::config::load();
+    let voice = &resolved.config.modules.voice;
+    let theme = resolved.theme.voice_theme();
+    let respond_cfg = beca_ui::voice::RespondConfig {
+        respond_command: voice.respond_command.clone(),
+        tts_command: voice.tts_command.clone(),
+        respond_stream: voice.respond_stream,
+        llm_url: voice.llm_url.clone(),
+        llm_model: voice.llm_model.clone(),
+    };
+    let question = if event.question.trim().is_empty() {
+        None
+    } else {
+        Some(event.question)
+    };
+    if let Err(e) = beca_ui::voice::run_wake_reply(
+        &voice.daemon_url,
+        respond_cfg,
+        theme,
+        question,
+        voice.wake.followup_timeout_ms,
+    ) {
+        eprintln!("[voice][wake] reply session failed: {e}");
+    }
+}
+
+fn apply_wake_setting(
+    shared: &beca_ui::voice::WakeShared,
+    options: &std::sync::Arc<std::sync::Mutex<beca_ui::voice::WakeOptions>>,
+    enable: bool,
+) {
+    if let Err(e) = beca_core::config::set_voice_wake_enabled(enable) {
+        eprintln!("[voice][wake] could not persist enabled={enable}: {e}");
+    }
+    let resolved = beca_core::config::load();
+    if let Ok(mut opts) = options.lock() {
+        *opts = wake_options_from_voice(&resolved.config.modules.voice);
+    }
+    shared.enabled.store(enable, Ordering::SeqCst);
+    if enable {
+        shared.paused.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn serve() -> Result<()> {
     let path = voice_ctl_path();
     if let Some(parent) = path.parent() {
@@ -357,7 +412,32 @@ pub fn serve() -> Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)
         .map_err(|e| anyhow::anyhow!("failed to bind voice ctl socket {}: {e}", path.display()))?;
+    let _ = listener.set_nonblocking(true);
     eprintln!("[beca voice] serving on {}", path.display());
+
+    let resolved = beca_core::config::load();
+    let voice = &resolved.config.modules.voice;
+    let wake_shared = beca_ui::voice::WakeShared::new(voice.wake.enabled);
+    let wake_options = Arc::new(std::sync::Mutex::new(wake_options_from_voice(voice)));
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<beca_ui::voice::WakeEvent>();
+    let wake_paused = wake_shared.paused.clone();
+    let wake_shared_thread = wake_shared.clone();
+    let _wake_listener = beca_ui::voice::spawn_wake_listener(
+        wake_shared_thread,
+        wake_options.clone(),
+        move |event| {
+            wake_paused.store(true, Ordering::SeqCst);
+            let _ = wake_tx.send(event);
+        },
+    );
+    eprintln!(
+        "[beca voice] wake listener {}",
+        if voice.wake.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
 
     let mut ui_defs: std::collections::HashMap<String, slint_interpreter::ComponentDefinition> =
         std::collections::HashMap::new();
@@ -371,9 +451,17 @@ pub fn serve() -> Result<()> {
         }
         Err(e) => eprintln!("[beca voice] ui prewarm failed: {e}"),
     }
+    if let Err(e) = beca_ui::ui_loader::compile_component("ConversationOrb") {
+        eprintln!("[beca voice] orb prewarm failed: {e}");
+    }
 
     let running = Arc::new(AtomicBool::new(true));
     while running.load(Ordering::Relaxed) {
+        if let Ok(event) = wake_rx.try_recv() {
+            run_wake_reply_session(event);
+            wake_shared.paused.store(false, Ordering::SeqCst);
+            continue;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
@@ -387,12 +475,45 @@ pub fn serve() -> Result<()> {
                     continue;
                 }
                 let cmd = line.trim().to_string();
+                if let Some(rest) = cmd.strip_prefix("wake") {
+                    let arg = rest.trim();
+                    let currently = wake_shared.enabled.load(Ordering::SeqCst);
+                    let enabled = match arg {
+                        "on" => {
+                            if !currently {
+                                apply_wake_setting(&wake_shared, &wake_options, true);
+                            }
+                            true
+                        }
+                        "off" => {
+                            if currently {
+                                apply_wake_setting(&wake_shared, &wake_options, false);
+                            }
+                            false
+                        }
+                        "toggle" => {
+                            let next = !currently;
+                            apply_wake_setting(&wake_shared, &wake_options, next);
+                            next
+                        }
+                        "status" | "" => currently,
+                        other => {
+                            let _ = writeln!(writer, "err unknown wake command: {other}");
+                            let _ = writer.flush();
+                            continue;
+                        }
+                    };
+                    let _ = writeln!(writer, "ok wake={}", if enabled { "on" } else { "off" });
+                    let _ = writer.flush();
+                    continue;
+                }
                 let (component, resp): (&str, &str) = match cmd.as_str() {
                     "show" | "" => ("VoiceCaptureWindow", "ok"),
                     "show-assistant" | "assistant" => ("VoiceAssistantWindow", "ok"),
                     "quit" | "stop" => {
                         let _ = writeln!(writer, "ok");
                         let _ = writer.flush();
+                        wake_shared.stop.store(true, Ordering::SeqCst);
                         break;
                     }
                     "hide" => {
@@ -431,11 +552,16 @@ pub fn serve() -> Result<()> {
                 } else {
                     eprintln!("[beca voice] no preloaded def available for {component}");
                 }
+                wake_shared.paused.store(true, Ordering::SeqCst);
                 unsafe { std::env::set_var("BECA_VOICE_COMPONENT", component) };
                 if let Err(e) = run_voice_session(&[]) {
                     eprintln!("[beca voice] session error: {e}");
                 }
                 unsafe { std::env::remove_var("BECA_VOICE_COMPONENT") };
+                wake_shared.paused.store(false, Ordering::SeqCst);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(e) => {
                 eprintln!("[beca voice] accept error: {e}");
@@ -443,8 +569,63 @@ pub fn serve() -> Result<()> {
             }
         }
     }
+    wake_shared.stop.store(true, Ordering::SeqCst);
     beca_ui::ui_loader::clear_preloaded_component();
     let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+fn wake_control(args: &[String]) -> Result<()> {
+    let arg = args
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("status");
+    let cmd = match arg {
+        "on" | "off" | "toggle" | "status" => format!("wake {arg}"),
+        other => bail!("unknown wake action: {other} (expected: on, off, toggle, status)"),
+    };
+    let path = voice_ctl_path();
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+        let _ = writeln!(stream, "{cmd}");
+        let _ = stream.flush();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let response = line.trim();
+        let enabled = response.contains("wake=on");
+        let running = response.starts_with("ok");
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": running,
+                "wake": {"enabled": enabled, "running": running, "persisted": running}
+            })
+        );
+        return Ok(());
+    }
+
+    let resolved = beca_core::config::load();
+    let current = resolved.config.modules.voice.wake.enabled;
+    let next = match arg {
+        "on" => Some(true),
+        "off" => Some(false),
+        "toggle" => Some(!current),
+        "status" => None,
+        _ => None,
+    };
+    if let Some(enable) = next {
+        beca_core::config::set_voice_wake_enabled(enable).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    let enabled = next.unwrap_or(current);
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": true,
+            "wake": {"enabled": enabled, "running": false, "persisted": next.is_some()}
+        })
+    );
     Ok(())
 }
 
@@ -460,6 +641,7 @@ pub fn dispatch(action: &str, args: &[String]) -> Result<()> {
         }
         "quick" => run_voice_quick(args),
         "converse" => run_voice_converse(args),
+        "wake" => wake_control(args),
         "transcribe" => {
             let resolved = beca_core::config::load();
             let voice = &resolved.config.modules.voice;
@@ -506,6 +688,8 @@ pub fn dispatch(action: &str, args: &[String]) -> Result<()> {
             )
             .map_err(|e| anyhow::anyhow!(e))
         }
-        other => bail!("unknown voice action: {other} (expected: show, serve, transcribe)"),
+        other => bail!(
+            "unknown voice action: {other} (expected: show, assistant, quick, converse, serve, transcribe, wake)"
+        ),
     }
 }

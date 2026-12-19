@@ -9,6 +9,66 @@ pub fn status() -> Value {
     json!({"ok": true, "voice": control::voice_status_inner()})
 }
 
+fn wake_status_json(target: &str, enabled: bool, running: bool, pid: Option<u32>) -> Value {
+    let cfg = beca_core::config::load().config.modules.voice.wake;
+    let mut response = json!({
+        "ok": true,
+        "target": target,
+        "wake": {
+            "enabled": enabled,
+            "running": running,
+            "phrase": cfg.phrase,
+            "aliases": cfg.aliases,
+            "followup_timeout_ms": cfg.followup_timeout_ms,
+            "persisted": true
+        }
+    });
+    if let Some(pid) = pid {
+        response["mode"] = json!("resident");
+        response["pid"] = json!(pid);
+    }
+    response
+}
+
+/// Runtime wake-word controls: `voice:wake on|off|toggle|status`.
+fn wake(target: &str, args: &[String]) -> Value {
+    let arg = args
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("status");
+    match arg {
+        "on" | "off" | "toggle" => match control::ensure_resident_voice() {
+            Ok(pid) => match control::send_voice_control_read(&format!("wake {arg}")) {
+                Ok(resp) if resp.starts_with("ok") => {
+                    let enabled = resp.contains("wake=on");
+                    wake_status_json(target, enabled, true, Some(pid))
+                }
+                Ok(resp) => json!({"ok": false, "error": resp, "target": target}),
+                Err(error) => json!({"ok": false, "error": error, "target": target}),
+            },
+            Err(error) => json!({"ok": false, "error": error, "target": target}),
+        },
+        "status" => {
+            if control::voice_ctl_alive()
+                && let Ok(resp) = control::send_voice_control_read("wake status")
+                && resp.starts_with("ok")
+            {
+                let enabled = resp.contains("wake=on");
+                let pid = state().lock().unwrap().voice_pid;
+                return wake_status_json(target, enabled, true, pid);
+            }
+            let cfg = beca_core::config::load().config.modules.voice.wake;
+            wake_status_json(target, cfg.enabled, false, None)
+        }
+        other => json!({
+            "ok": false,
+            "target": target,
+            "error": format!("unknown wake action: {other} (expected: on, off, toggle, status)")
+        }),
+    }
+}
+
 /// Transcribes a file in-process instead of through a resident voice server.
 pub fn transcribe(args: &[String]) -> Value {
     let target = "voice:transcribe";
@@ -19,7 +79,7 @@ pub fn transcribe(args: &[String]) -> Value {
 }
 
 /// Handles `voice:*` module targets.
-pub fn handle(target: &str, _args: &[String]) -> Option<Value> {
+pub fn handle(target: &str, args: &[String]) -> Option<Value> {
     let action = target.strip_prefix("voice:")?;
     match action {
         "status" => {
@@ -55,6 +115,7 @@ pub fn handle(target: &str, _args: &[String]) -> Option<Value> {
                 }),
             })
         }
+        "wake" => Some(wake(target, args)),
         "serve" => {
             {
                 let mut st = state().lock().unwrap();

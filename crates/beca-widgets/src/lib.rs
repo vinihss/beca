@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -111,6 +111,47 @@ impl WidgetId {
     }
 }
 
+/// Runs a helper capturing stdout, killing it once `timeout` elapses.
+///
+/// Widget sampling runs on the bar's UI thread, so a helper stuck on a stalled
+/// service must never block rendering. `bluetoothctl`, for example, waits for
+/// D-Bus to activate `bluetoothd`; right after boot that activation can take
+/// tens of seconds, which used to freeze the bar before its layer surface was
+/// even mapped.
+///
+/// Returns `(success, stdout)`; `None` means the helper could not be spawned or
+/// had to be killed.
+fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                return Some((status.success(), stdout));
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 pub fn format_clock(format: &str) -> String {
     let out = Command::new("date").arg(format!("+{}", format)).output();
     match out {
@@ -126,14 +167,10 @@ pub struct VolumeInfo {
 }
 
 pub fn read_volume_wpctl(target: &str) -> Option<VolumeInfo> {
-    let out = Command::new("wpctl")
-        .args(["get-volume", target])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let (ok, s) = run_capture("wpctl", &["get-volume", target], Duration::from_secs(1))?;
+    if !ok {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout);
 
     let muted = s.contains("[MUTED]");
     let vol = s
@@ -153,35 +190,23 @@ pub fn read_volume_pactl(target: &str) -> Option<VolumeInfo> {
     } else {
         ("@DEFAULT_SOURCE@", "get-source-mute")
     };
-    let vol_out = Command::new("pactl")
-        .args(["get-sink-volume", cmd_target])
-        .output()
-        .ok();
-    let vol_out = if target == "@DEFAULT_AUDIO_SINK@" {
-        vol_out
+    let volume_cmd = if target == "@DEFAULT_AUDIO_SINK@" {
+        "get-sink-volume"
     } else {
-        Command::new("pactl")
-            .args(["get-source-volume", cmd_target])
-            .output()
-            .ok()
+        "get-source-volume"
     };
-    let vol_out = vol_out?;
-    if !vol_out.status.success() {
+    let (ok, vs) = run_capture("pactl", &[volume_cmd, cmd_target], Duration::from_secs(1))?;
+    if !ok {
         return None;
     }
-    let vs = String::from_utf8_lossy(&vol_out.stdout);
     let pct = vs
         .split('%')
         .next()
         .and_then(|head| head.split_whitespace().last())
         .and_then(|n| n.parse::<i32>().ok())
         .unwrap_or(0);
-    let mute_out = Command::new("pactl")
-        .args([mute_flag, cmd_target])
-        .output()
-        .ok();
-    let muted = mute_out
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("yes"))
+    let muted = run_capture("pactl", &[mute_flag, cmd_target], Duration::from_secs(1))
+        .map(|(_, out)| out.contains("yes"))
         .unwrap_or(false);
     Some(VolumeInfo {
         text: format!("{pct}%"),
@@ -228,13 +253,11 @@ pub fn adjust_volume(target: &str, up: bool) {
 }
 
 pub fn read_network() -> String {
-    let out = Command::new("nmcli")
-        .args(["-t", "-f", "TYPE,STATE,CONNECTION", "device"])
-        .output();
-    if let Ok(o) = out
-        && o.status.success()
-    {
-        let s = String::from_utf8_lossy(&o.stdout);
+    if let Some((true, s)) = run_capture(
+        "nmcli",
+        &["-t", "-f", "TYPE,STATE,CONNECTION", "device"],
+        Duration::from_secs(2),
+    ) {
         for line in s.lines() {
             let parts: Vec<&str> = line.split(':').collect();
             if parts.len() >= 3 && parts[1] == "connected" {
@@ -256,43 +279,88 @@ pub fn read_network() -> String {
             }
         }
     }
-    let out = Command::new("ip")
-        .args(["-o", "link", "show", "up"])
-        .output();
-    if let Ok(o) = out
-        && o.status.success()
+    if let Some((true, s)) =
+        run_capture("ip", &["-o", "link", "show", "up"], Duration::from_secs(1))
+        && s.lines().any(|l| !l.contains("lo:"))
     {
-        let s = String::from_utf8_lossy(&o.stdout);
-        if s.lines().any(|l| !l.contains("lo:")) {
-            return "on".into();
-        }
+        return "on".into();
     }
     "off".into()
 }
 
+/// Bluetooth state pill.
+///
+/// The read is cached and refreshed on a detached thread: `bluetoothctl` blocks
+/// while D-Bus activates `bluetoothd` (tens of seconds right after boot), and
+/// sampling that synchronously kept the bar from ever mapping its layer
+/// surface. Until the first refresh lands the pill shows `--`.
 pub fn read_bluetooth() -> String {
-    let out = Command::new("bluetoothctl").args(["show"]).output();
-    if let Ok(o) = out
-        && o.status.success()
-    {
-        let s = String::from_utf8_lossy(&o.stdout);
-        let powered = s.lines().any(|l| l.trim() == "Powered: yes");
-        if !powered {
-            return "off".into();
-        }
-        if let Ok(dev) = Command::new("bluetoothctl")
-            .args(["devices", "Connected"])
-            .output()
-        {
-            let ds = String::from_utf8_lossy(&dev.stdout);
-            let count = ds.lines().filter(|l| !l.trim().is_empty()).count();
-            if count > 0 {
-                return format!("{count}");
-            }
-        }
-        return "on".into();
+    let Ok(mut cache) = bluetooth_cache().lock() else {
+        return "--".to_string();
+    };
+    let stale = cache
+        .checked
+        .is_none_or(|checked| checked.elapsed() >= BLUETOOTH_TTL);
+    let text = cache.text.clone();
+    if stale && !cache.refreshing {
+        cache.refreshing = true;
+        drop(cache);
+        std::thread::spawn(refresh_bluetooth_cache);
     }
-    "--".into()
+    text
+}
+
+const BLUETOOTH_TTL: Duration = Duration::from_secs(5);
+
+struct BluetoothCache {
+    text: String,
+    checked: Option<Instant>,
+    refreshing: bool,
+}
+
+fn bluetooth_cache() -> &'static Mutex<BluetoothCache> {
+    static CACHE: OnceLock<Mutex<BluetoothCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(BluetoothCache {
+            text: "--".to_string(),
+            checked: None,
+            refreshing: false,
+        })
+    })
+}
+
+fn refresh_bluetooth_cache() {
+    let text = query_bluetooth();
+    let Ok(mut cache) = bluetooth_cache().lock() else {
+        return;
+    };
+    if let Some(text) = text {
+        cache.text = text;
+    }
+    cache.checked = Some(Instant::now());
+    cache.refreshing = false;
+}
+
+fn query_bluetooth() -> Option<String> {
+    let (ok, s) = run_capture("bluetoothctl", &["show"], Duration::from_secs(3))?;
+    if !ok {
+        return Some("--".into());
+    }
+    let powered = s.lines().any(|l| l.trim() == "Powered: yes");
+    if !powered {
+        return Some("off".into());
+    }
+    if let Some((_, devices)) = run_capture(
+        "bluetoothctl",
+        &["devices", "Connected"],
+        Duration::from_secs(2),
+    ) {
+        let count = devices.lines().filter(|l| !l.trim().is_empty()).count();
+        if count > 0 {
+            return Some(count.to_string());
+        }
+    }
+    Some("on".into())
 }
 
 pub fn toggle_volume_mute(target: &str) {
@@ -351,27 +419,20 @@ pub fn open_alerts_panel() {
 }
 
 pub fn read_alerts() -> String {
-    if let Ok(o) = Command::new("swaync-client").args(["-c"]).output()
-        && o.status.success()
-    {
-        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if let Some((true, s)) = run_capture("swaync-client", &["-c"], Duration::from_secs(1)) {
+        let s = s.trim().to_string();
         if !s.is_empty() {
             return s;
         }
     }
-    if let Ok(o) = Command::new("makoctl").arg("list").output()
-        && o.status.success()
-    {
-        let s = String::from_utf8_lossy(&o.stdout);
+    if let Some((true, s)) = run_capture("makoctl", &["list"], Duration::from_secs(1)) {
         let count = s.matches("\n\n").count() + if s.trim().is_empty() { 0 } else { 1 };
         return count.to_string();
     }
-    if let Ok(o) = Command::new("dunstctl")
-        .args(["count", "displayed"])
-        .output()
-        && o.status.success()
+    if let Some((true, s)) =
+        run_capture("dunstctl", &["count", "displayed"], Duration::from_secs(1))
     {
-        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let s = s.trim().to_string();
         if !s.is_empty() {
             return s;
         }
@@ -1584,6 +1645,24 @@ mod tests {
             info.items
                 .iter()
                 .any(|item| item.name == "6" && item.occupied)
+        );
+    }
+
+    #[test]
+    fn run_capture_returns_stdout_on_success() {
+        let out = run_capture("sh", &["-c", "printf hello"], Duration::from_secs(2));
+        assert_eq!(out, Some((true, "hello".to_string())));
+    }
+
+    #[test]
+    fn run_capture_kills_helpers_that_overrun_the_timeout() {
+        let started = Instant::now();
+        let out = run_capture("sh", &["-c", "sleep 5"], Duration::from_millis(150));
+        assert!(out.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout should return promptly, took {:?}",
+            started.elapsed()
         );
     }
 }
