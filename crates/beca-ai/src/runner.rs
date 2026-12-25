@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -287,16 +287,59 @@ pub fn run(resident: bool) -> Result<()> {
     let ui_prompt = prompt_weak.clone();
     let ui_history = history_weak.clone();
     let ui_pump = thread::spawn(move || {
+        // Watchdog: se `streaming` ficar travado em `true` por mais de 60 s sem
+        // nenhum evento, reseta automaticamente para desbloquear a UI.
+        let streaming_since = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let streaming_since_ui = streaming_since.clone();
         while !stop.load(Ordering::Relaxed) {
+            // Verifica watchdog: streaming travado por muito tempo?
+            let should_reset = {
+                if let Ok(guard) = streaming_since.lock() {
+                    if let Some(instant) = *guard {
+                        instant.elapsed() > Duration::from_secs(60)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if should_reset {
+                if let Ok(mut guard) = streaming_since.lock() {
+                    *guard = None;
+                }
+                if let Ok(mut shared) = ui_state.lock() {
+                    if shared.streaming.load(Ordering::Relaxed) {
+                        eprintln!("[ai] watchdog: resetting stuck streaming");
+                        shared.streaming.store(false, Ordering::Relaxed);
+                        shared.session.end_streaming_assistant();
+                        shared.live_tools.clear();
+                        if let Err(error) = shared.storage.save(&shared.session) {
+                            eprintln!("[ai] save failed: {error:#}");
+                        }
+                    }
+                }
+                if let (Some(prompt), Some(history)) =
+                    (ui_prompt.upgrade(), ui_history.upgrade())
+                {
+                    let shared = ui_state.lock().unwrap();
+                    refresh_ui(&prompt, &history, &shared);
+                }
+            }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok((run_id, event)) => {
                     let state = ui_state.clone();
                     let prompt_weak = ui_prompt.clone();
                     let history_weak = ui_history.clone();
+                    let streaming_since_for_ui = streaming_since_ui.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         let mut shared = state.lock().unwrap();
                         if shared.run_id != run_id {
                             return;
+                        }
+                        // Atualiza watchdog enquanto houver atividade.
+                        if shared.streaming.load(Ordering::Relaxed) {
+                            *streaming_since_for_ui.lock().unwrap() = Some(Instant::now());
                         }
                         match event {
                             StreamEvent::Delta(content) => {
@@ -378,6 +421,7 @@ pub fn run(resident: bool) -> Result<()> {
                                 shared.question_options.clear();
                                 shared.question_free_text = true;
                                 shared.streaming.store(false, Ordering::Relaxed);
+                                *streaming_since_for_ui.lock().unwrap() = None;
                                 if let Some(error) = error {
                                     eprintln!("[ai] {error}");
                                 }

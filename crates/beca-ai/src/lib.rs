@@ -10,7 +10,17 @@ use anyhow::{Context, Result};
 pub use server::control_socket_path;
 
 pub fn show() -> Result<()> {
-    runner::run(false)
+    // Se já há um residente `ai:serve` exporindo `ai.ctl`, apenas mostra a UI
+    // existente em vez de iniciar um segundo processo com estado separado.
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(server::control_socket_path()) {
+        use std::io::Write;
+        writeln!(stream, "show")?;
+        stream.flush()?;
+        return Ok(());
+    }
+    // Caso contrário, inicia um novo residente (que expõe `ai.ctl` e compartilha
+    // estado com a voz).
+    runner::run(true)
 }
 
 pub fn serve() -> Result<()> {
