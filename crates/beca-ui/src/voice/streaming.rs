@@ -1,84 +1,27 @@
-use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
-use std::thread;
-use std::time::Instant;
+use std::sync::mpsc::Receiver;
 
-use serde_json::Value as JsonValue;
-
+/// Configuração de TTS (sem LLM: o motor fica no residente `beca-ai`).
 #[derive(Clone, Debug, Default)]
-pub struct StreamOptions {
-    pub llm_url: String,
-
-    pub model: String,
-
-    pub system_prompt: String,
-
+pub struct TtsOptions {
     pub tts_url: String,
-
     pub tts_command: String,
 }
 
-const MAX_CHUNK_CHARS: usize = 160;
-
-pub fn stream_and_speak(
-    opts: &StreamOptions,
-    user_text: &str,
-    cancel: &Arc<AtomicBool>,
-    on_text: &dyn Fn(&str),
-) -> Result<String, String> {
-    if user_text.trim().is_empty() {
-        return Err("empty transcript".to_string());
-    }
-    let t_pipeline = Instant::now();
-    let (tx, rx) = sync_channel::<String>(8);
-    let tts = spawn_tts_worker(opts.clone(), rx);
-
-    let mut answer = String::new();
-    let mut pending = String::new();
-    let mut error: Option<String> = None;
-    let mut first_token_at: Option<Instant> = None;
-
-    match read_sse(opts, user_text, cancel, &mut |delta| {
-        if first_token_at.is_none() {
-            let at = Instant::now();
-            first_token_at = Some(at);
-            eprintln!(
-                "[voice][timing] llm ttft {:?}",
-                at.duration_since(t_pipeline)
-            );
+/// Consome frases prontas do canal e as sintetiza sem bloquear o produtor.
+pub fn speak_stream(rx: Receiver<String>, opts: &TtsOptions, cancel: &Arc<AtomicBool>) {
+    while let Ok(chunk) = rx.recv() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
         }
-        answer.push_str(delta);
-        on_text(&answer);
-        pending.push_str(delta);
-        while let Some((chunk, rest)) = take_chunk(&pending) {
-            pending = rest;
-            if tx.send(chunk).is_err() {
-                break;
-            }
+        if let Err(error) = speak(opts, &chunk) {
+            eprintln!("[voice] tts failed: {error}");
         }
-    }) {
-        Ok(()) => {}
-        Err(e) => error = Some(e),
-    }
-    eprintln!("[voice][timing] llm total {:?}", t_pipeline.elapsed());
-
-    if !pending.trim().is_empty() {
-        let _ = tx.send(pending);
-    }
-    drop(tx);
-    let _ = tts.join();
-    eprintln!(
-        "[voice][timing] respond pipeline {:?}",
-        t_pipeline.elapsed()
-    );
-
-    match error {
-        Some(e) => Err(e),
-        None => Ok(answer),
     }
 }
+
+const MAX_CHUNK_CHARS: usize = 160;
 
 const ABBREVIATIONS: &[&str] = &[
     "sr", "sra", "srta", "dr", "dra", "prof", "profa", "eng", "exmo", "exma", "av", "est", "apto",
@@ -102,7 +45,7 @@ fn is_abbreviation(prefix: &str) -> bool {
     ABBREVIATIONS.contains(&normalized.as_str())
 }
 
-fn take_chunk(pending: &str) -> Option<(String, String)> {
+pub(crate) fn take_chunk(pending: &str) -> Option<(String, String)> {
     let trimmed = pending.trim_start();
     let bytes = trimmed.as_bytes();
 
@@ -133,96 +76,6 @@ fn take_chunk(pending: &str) -> Option<(String, String)> {
     let chunk = trimmed[..cut].trim().to_string();
     let rest = trimmed[cut..].trim_start().to_string();
     Some((chunk, rest))
-}
-
-fn read_sse(
-    opts: &StreamOptions,
-    user_text: &str,
-    cancel: &Arc<AtomicBool>,
-    on_delta: &mut dyn FnMut(&str),
-) -> Result<(), String> {
-    let base = opts.llm_url.trim_end_matches('/');
-    if base.is_empty() {
-        return Err("llm_url is not configured".to_string());
-    }
-    let url = format!("{base}/v1/chat/completions");
-
-    let mut messages: Vec<JsonValue> = Vec::new();
-    if !opts.system_prompt.trim().is_empty() {
-        messages.push(serde_json::json!({
-            "role": "system",
-            "content": opts.system_prompt,
-        }));
-    }
-    messages.push(serde_json::json!({
-        "role": "user",
-        "content": user_text,
-    }));
-
-    let body = serde_json::json!({
-        "model": opts.model,
-        "messages": messages,
-        "stream": true,
-    })
-    .to_string();
-
-    let response = ureq::post(&url)
-        .set("Content-Type", "application/json")
-        .send_string(&body)
-        .map_err(|e| format!("llm request failed: {e}"))?;
-
-    let reader = BufReader::new(response.into_reader());
-    for line in reader.lines() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_string());
-        }
-        let line = line.map_err(|e| format!("stream read failed: {e}"))?;
-        let Some(data) = line.trim().strip_prefix("data: ") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            break;
-        }
-        let Ok(event) = serde_json::from_str::<JsonValue>(data) else {
-            continue;
-        };
-        if let Some(err) = event
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            return Err(format!("llm stream error: {err}"));
-        }
-        match event.get("type").and_then(|t| t.as_str()) {
-            Some("delta") => {
-                if let Some(content) = event.get("content").and_then(|c| c.as_str())
-                    && !content.is_empty()
-                {
-                    on_delta(content);
-                }
-            }
-            Some("finished") => break,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn spawn_tts_worker(opts: StreamOptions, rx: Receiver<String>) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        while let Ok(chunk) = rx.recv() {
-            let t = Instant::now();
-            match speak(&opts, &chunk) {
-                Ok(()) => eprintln!(
-                    "[voice][timing] tts sentence {} chars in {:?}",
-                    chunk.chars().count(),
-                    t.elapsed()
-                ),
-                Err(e) => eprintln!("[voice] tts failed: {e}"),
-            }
-        }
-    })
 }
 
 fn strip_drop_tokens(text: &str) -> String {
@@ -493,7 +346,7 @@ fn sanitize_for_speech(text: &str) -> String {
     s
 }
 
-fn speak(opts: &StreamOptions, chunk: &str) -> Result<(), String> {
+fn speak(opts: &TtsOptions, chunk: &str) -> Result<(), String> {
     let chunk = chunk.trim();
     if chunk.is_empty() {
         return Ok(());

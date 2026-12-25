@@ -6,6 +6,7 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+beca-agent = { path = "../beca-agent" }
 beca-core = { path = "../beca-core" }
 beca-layer-shell = { path = "../beca-layer-shell" }
 beca-ui = { path = "../beca-ui" }

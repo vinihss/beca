@@ -13,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use crate::ui_loader;
+use crate::voice::ai_client;
 use crate::voice::capture::{self, Behavior, RespondConfig, VoiceTheme, VoiceUiTexts};
+use crate::voice::streaming::TtsOptions;
 use crate::voice::transcribe;
 use crate::voice::view::{IDLE_WAVEFORM, VoiceView};
 
@@ -101,12 +103,10 @@ pub fn run_quick(
         let recording_state = behavior.recording();
         let transcribing_state = behavior.transcribing();
         let responding_state = behavior.responding();
-        let speaking_state = behavior.speaking();
         let success_state = behavior.success("");
         let respond_cfg = respond_cfg.clone();
         let generation = generation.clone();
         let cancel_flag = cancel_flag.clone();
-        let active_child = active_child.clone();
         let stream_ctl = stream.clone();
         let respond_default = respond;
         let _ = app.set_callback("send", move |_args| {
@@ -145,10 +145,8 @@ pub fn run_quick(
             let respond_cfg = respond_cfg.clone();
             let generation = generation.clone();
             let cancel_flag = cancel_flag.clone();
-            let active_child = active_child.clone();
             let transcribing_state = transcribing_state.clone();
             let responding_state = responding_state.clone();
-            let speaking_state = speaking_state.clone();
             let success_state = success_state.clone();
             cancel_flag.store(false, Ordering::SeqCst);
             let my_gen = generation.load(Ordering::SeqCst);
@@ -188,22 +186,23 @@ pub fn run_quick(
                             capture::animate_waveform(&recent_anim, &anim_flag, false)
                         });
 
-                        let resp = if respond_cfg.respond_stream {
-                            capture::generate_response_streaming(
-                                &transcript,
-                                &respond_cfg,
-                                &base_url,
-                                &cancel_flag,
-                                &weak,
-                            )
-                        } else {
-                            capture::generate_response(
-                                &transcript,
-                                &respond_cfg,
-                                &cancel_flag,
-                                &active_child,
-                            )
+                        let tts = TtsOptions {
+                            tts_url: base_url.to_string(),
+                            tts_command: respond_cfg.tts_command.clone(),
                         };
+                        let weak_reply = weak.clone();
+                        let resp = ai_client::respond_via_ai(
+                            &transcript,
+                            &tts,
+                            &cancel_flag,
+                            &|partial| {
+                                let partial = partial.to_string();
+                                let weak = weak_reply.clone();
+                                let _ = weak.upgrade_in_event_loop(move |app| {
+                                    VoiceView::new(&app).set_response(&partial);
+                                });
+                            },
+                        );
                         anim_run.store(false, Ordering::Relaxed);
                         let _ = anim_handle.join();
                         if is_stale() {
@@ -217,22 +216,6 @@ pub fn run_quick(
                                 println!("{answer}");
                                 let _ = std::io::Write::flush(&mut std::io::stdout());
 
-                                if !respond_cfg.respond_stream {
-                                    let st = speaking_state.clone();
-                                    let _ = weak.upgrade_in_event_loop(move |app| {
-                                        VoiceView::new(&app)
-                                            .set_status(&st.status_text, &st.status_color);
-                                    });
-                                    let _ = capture::speak_response(
-                                        &answer,
-                                        &respond_cfg,
-                                        &cancel_flag,
-                                        &active_child,
-                                    );
-                                    if is_stale() {
-                                        return;
-                                    }
-                                }
                                 let st = success_state.clone();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
                                     VoiceView::new(&app)

@@ -1,20 +1,54 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 
 use beca_ui::{AiHistoryWindow, AiPromptWindow};
 
-#[derive(Debug, Clone, Copy)]
+/// Limite do transcript enviado por uma sessão de voz (8 KiB).
+pub const MAX_VOICE_TRANSCRIPT_BYTES: usize = 8 * 1024;
+
+/// Eventos emitidos no socket `ai.ctl` para uma submissão `submit-voice`.
+/// Uma linha JSON por evento, até `done` (ou fechamento da conexão).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum VoiceEvent {
+    Delta {
+        run_id: u64,
+        text: String,
+    },
+    Confirm {
+        run_id: u64,
+        text: String,
+    },
+    Question {
+        run_id: u64,
+        text: String,
+    },
+    Done {
+        run_id: u64,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug)]
 pub enum ControlEvent {
     NewSession,
     Cancel,
+    SubmitVoice {
+        transcript: String,
+        events: mpsc::Sender<VoiceEvent>,
+    },
 }
 
 pub struct AiServer {
@@ -39,6 +73,30 @@ pub fn control_socket_path() -> PathBuf {
             .config_dir
             .join("ai.ctl")
     }
+}
+
+/// Valida o comando `submit-voice <json>` e devolve o transcript verbatim.
+pub fn parse_submit_voice(command: &str) -> std::result::Result<String, String> {
+    let Some(payload) = command.strip_prefix("submit-voice ") else {
+        return Err("invalid submit-voice command".to_string());
+    };
+    if payload.len() > MAX_VOICE_TRANSCRIPT_BYTES {
+        return Err("transcript too large".to_string());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(payload).map_err(|_| "invalid submit-voice json".to_string())?;
+    let transcript = value
+        .get("transcript")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing transcript".to_string())?
+        .trim();
+    if transcript.is_empty() {
+        return Err("empty transcript".to_string());
+    }
+    if transcript.len() > MAX_VOICE_TRANSCRIPT_BYTES {
+        return Err("transcript too large".to_string());
+    }
+    Ok(transcript.to_string())
 }
 
 pub fn serve(
@@ -66,7 +124,14 @@ pub fn serve(
         while !quit.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    handle_client(stream, &prompt, &history, &quit, &visible, &control_tx);
+                    let prompt = prompt.clone();
+                    let history = history.clone();
+                    let quit = quit.clone();
+                    let visible = visible.clone();
+                    let control_tx = control_tx.clone();
+                    thread::spawn(move || {
+                        handle_client(stream, &prompt, &history, &quit, &visible, &control_tx);
+                    });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(std::time::Duration::from_millis(20));
@@ -82,19 +147,36 @@ pub fn serve(
     })
 }
 
+fn read_command_line(stream: &mut UnixStream) -> Option<String> {
+    let mut bytes = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => return None,
+            Ok(_) => {
+                bytes.push(byte[0]);
+                if byte[0] == b'\n' || bytes.len() > MAX_VOICE_TRANSCRIPT_BYTES + 512 {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn handle_client(
-    stream: UnixStream,
+    mut stream: UnixStream,
     prompt: &slint::Weak<AiPromptWindow>,
     history: &slint::Weak<AiHistoryWindow>,
     quit: &Arc<AtomicBool>,
     visible: &Arc<AtomicBool>,
     control_tx: &mpsc::Sender<ControlEvent>,
 ) {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+    let Some(line) = read_command_line(&mut stream) else {
         return;
-    }
+    };
     let command = line.trim();
     match command {
         "show" => set_visible(prompt, history, visible, true),
@@ -111,12 +193,94 @@ fn handle_client(
         }
         "quit" => quit.store(true, Ordering::Relaxed),
         "status" => {
-            let _ = reader.get_mut().write_all(b"ok\n");
+            let _ = stream.write_all(b"ok\n");
+        }
+        _ if command == "submit-voice" || command.starts_with("submit-voice ") => {
+            handle_submit_voice(command, stream, quit, control_tx);
         }
         _ => {
-            let _ = reader
-                .get_mut()
-                .write_all(format!("unknown command: {command}\n").as_bytes());
+            let _ = stream.write_all(format!("unknown command: {command}\n").as_bytes());
+        }
+    }
+}
+
+fn handle_submit_voice(
+    command: &str,
+    mut stream: UnixStream,
+    quit: &Arc<AtomicBool>,
+    control_tx: &mpsc::Sender<ControlEvent>,
+) {
+    let transcript = match parse_submit_voice(command) {
+        Ok(transcript) => transcript,
+        Err(reason) => {
+            let _ = stream.write_all(format!("err {reason}\n").as_bytes());
+            return;
+        }
+    };
+    let (event_tx, event_rx) = mpsc::channel::<VoiceEvent>();
+    if control_tx
+        .send(ControlEvent::SubmitVoice {
+            transcript,
+            events: event_tx,
+        })
+        .is_err()
+    {
+        let _ = stream.write_all(b"err ai resident unavailable\n");
+        return;
+    }
+    let _ = stream.write_all(b"ok\n");
+    let _ = stream.flush();
+    if stream.set_nonblocking(true).is_err() {
+        let _ = control_tx.send(ControlEvent::Cancel);
+        return;
+    }
+
+    let mut cancel_text = String::new();
+    let mut input = [0u8; 128];
+    loop {
+        match stream.read(&mut input) {
+            Ok(0) => {
+                let _ = control_tx.send(ControlEvent::Cancel);
+                break;
+            }
+            Ok(n) => {
+                cancel_text.push_str(&String::from_utf8_lossy(&input[..n]));
+                if cancel_text.contains("cancel") {
+                    let _ = control_tx.send(ControlEvent::Cancel);
+                    let _ = stream.write_all(
+                        b"{\"event\":\"done\",\"run_id\":0,\"content\":\"\",\"error\":\"cancelled\"}\n",
+                    );
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => {
+                let _ = control_tx.send(ControlEvent::Cancel);
+                break;
+            }
+        }
+        match event_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(event) => {
+                let done = matches!(event, VoiceEvent::Done { .. });
+                let Ok(payload) = serde_json::to_string(&event) else {
+                    continue;
+                };
+                if stream.write_all(format!("{payload}\n").as_bytes()).is_err()
+                    || stream.flush().is_err()
+                {
+                    let _ = control_tx.send(ControlEvent::Cancel);
+                    break;
+                }
+                if done {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if quit.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -146,4 +310,52 @@ fn set_visible(
             };
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_submit_voice_transcript() {
+        let command = r#"submit-voice {"transcript":"Qual é a capital do Brasil? É Brasília!"}"#;
+        assert_eq!(
+            parse_submit_voice(command).unwrap(),
+            "Qual é a capital do Brasil? É Brasília!"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_oversized_submit_voice() {
+        assert!(parse_submit_voice("status").is_err());
+        assert!(parse_submit_voice("submit-voice {}").is_err());
+        assert!(parse_submit_voice(r#"submit-voice {"transcript":"   "}"#).is_err());
+        assert!(parse_submit_voice("submit-voice not-json").is_err());
+        let huge = format!(r#"submit-voice {{"transcript":"{}"}}"#, "a".repeat(9000));
+        assert_eq!(
+            parse_submit_voice(&huge).unwrap_err(),
+            "transcript too large"
+        );
+    }
+
+    #[test]
+    fn voice_event_wire_format_is_stable() {
+        let event = VoiceEvent::Done {
+            run_id: 7,
+            content: "Brasília.".into(),
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"done","run_id":7,"content":"Brasília."}"#
+        );
+        let delta = VoiceEvent::Delta {
+            run_id: 7,
+            text: "Bras".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&delta).unwrap(),
+            r#"{"event":"delta","run_id":7,"text":"Bras"}"#
+        );
+    }
 }

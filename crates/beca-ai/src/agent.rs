@@ -1,106 +1,29 @@
-use std::io::{BufRead, BufReader};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! Adaptador do harness `beca-agent` para a configuração do Beca.
 
-use serde_json::{Value, json};
+pub use beca_agent::{
+    Agent, AgentEvent, AgentOutcome, ChatBackend, Decision, HttpBackend, LoopLimits, Message,
+    ProviderConfig, ToolPolicy, ToolRegistry, Turn, VOICE_SPEECH_HINT, registry_from_config,
+    system_prompt_for_input, system_prompt_with_context,
+};
+use beca_core::config::AiModuleConfig;
 
-#[derive(Debug, Clone, Default)]
-pub struct AgentConfig {
-    pub url: String,
-    pub model: String,
-    pub system_prompt: String,
-}
-
-impl AgentConfig {
-    fn endpoint(&self) -> String {
-        let base = self.url.trim_end_matches('/');
-        if base.is_empty() {
-            return String::new();
-        }
-        if base.ends_with("/chat/completions") {
-            base.to_string()
-        } else {
-            format!("{base}/v1/chat/completions")
-        }
-    }
-}
-
-pub fn stream_reply(
-    config: &AgentConfig,
-    messages: &[Value],
-    cancel: &Arc<AtomicBool>,
-    on_delta: &mut dyn FnMut(&str),
-) -> Result<String, String> {
-    let url = config.endpoint();
-    if url.is_empty() {
-        return Err("ai.url is not configured".to_string());
-    }
-    let body = json!({
-        "model": config.model,
-        "messages": messages,
-        "stream": true,
+/// Monta o backend OpenAI-compatible a partir de `[modules.ai]`.
+pub fn backend_from_config(cfg: &AiModuleConfig) -> HttpBackend {
+    HttpBackend::new(ProviderConfig {
+        url: cfg.url.clone(),
+        api_key: cfg.resolved_api_key(),
+        model: cfg.model.clone(),
+        fallback_models: cfg.fallback_models.clone(),
     })
-    .to_string();
-
-    let response = ureq::post(&url)
-        .set("Content-Type", "application/json")
-        .send_string(&body)
-        .map_err(|error| format!("agent request failed: {error}"))?;
-
-    let mut answer = String::new();
-    for line in BufReader::new(response.into_reader()).lines() {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(answer);
-        }
-        let line = line.map_err(|error| format!("agent stream read failed: {error}"))?;
-        let Some(data) = line.trim().strip_prefix("data: ") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            break;
-        }
-        let Ok(event) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        if let Some(error) = event
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            return Err(format!("agent stream error: {error}"));
-        }
-        match event.get("type").and_then(|t| t.as_str()) {
-            Some("delta") => {
-                if let Some(content) = event.get("content").and_then(|c| c.as_str())
-                    && !content.is_empty()
-                {
-                    answer.push_str(content);
-                    on_delta(content);
-                }
-            }
-            Some("finished") => break,
-            _ => {
-                if let Some(content) = event
-                    .get("choices")
-                    .and_then(|c| c.as_array().and_then(|a| a.first()))
-                    .and_then(|c| c.get("delta"))
-                    .and_then(|d| d.get("content"))
-                    .and_then(|c| c.as_str())
-                    && !content.is_empty()
-                {
-                    answer.push_str(content);
-                    on_delta(content);
-                }
-            }
-        }
-    }
-    Ok(answer)
 }
 
-fn _assert_send_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<AgentConfig>();
+/// Limites do loop a partir de `[modules.ai.tools]`.
+pub fn limits_from_config(cfg: &AiModuleConfig) -> LoopLimits {
+    LoopLimits {
+        max_rounds: cfg.tools.max_tool_rounds,
+        max_calls_per_round: cfg.tools.max_calls_per_round,
+        max_output_bytes: cfg.tools.max_output_bytes,
+    }
 }
 
 #[cfg(test)]
@@ -109,22 +32,21 @@ mod tests {
 
     #[test]
     fn endpoint_appends_openai_compatible_path_once() {
-        let config = AgentConfig {
+        let cfg = AiModuleConfig {
             url: "http://127.0.0.1:8787/".into(),
             model: "test".into(),
-            system_prompt: String::new(),
+            ..AiModuleConfig::default()
         };
         assert_eq!(
-            config.endpoint(),
+            backend_from_config(&cfg).endpoint(),
             "http://127.0.0.1:8787/v1/chat/completions"
         );
-
-        let config = AgentConfig {
+        let cfg = AiModuleConfig {
             url: "http://127.0.0.1:8787/v1/chat/completions".into(),
-            ..AgentConfig::default()
+            ..AiModuleConfig::default()
         };
         assert_eq!(
-            config.endpoint(),
+            backend_from_config(&cfg).endpoint(),
             "http://127.0.0.1:8787/v1/chat/completions"
         );
     }

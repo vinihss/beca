@@ -71,16 +71,11 @@ pub enum CaptureOutcome {
     Responded(Result<String, String>),
 }
 
+/// Configuração de resposta da voz: apenas TTS. O motor de IA, histórico,
+/// memória, skills e MCP ficam no residente `beca-ai` (`ai.ctl submit-voice`).
 #[derive(Clone, Debug, Default)]
 pub struct RespondConfig {
-    pub respond_command: String,
     pub tts_command: String,
-
-    pub respond_stream: bool,
-
-    pub llm_url: String,
-
-    pub llm_model: String,
 }
 
 #[derive(Clone, Debug)]
@@ -204,6 +199,9 @@ impl Behavior {
         st
     }
 
+    /// Mantido para scripts Lua que definem `on_speaking`; o TTS em streaming
+    /// não alterna mais o estado da UI separadamente da resposta.
+    #[allow(dead_code)]
     pub(crate) fn speaking(&self) -> UiState {
         let mut st = self.call_state(
             "on_speaking",
@@ -309,79 +307,6 @@ fn kill_child_process(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn run_shell_stdout(
-    cmd: &str,
-    envs: &[(&str, &str)],
-    cancel: &Arc<AtomicBool>,
-    active_child: &Arc<Mutex<Option<std::process::Child>>>,
-) -> Result<String, String> {
-    let mut c = std::process::Command::new("bash");
-    c.arg("-lc").arg(cmd);
-    c.stdout(std::process::Stdio::piped());
-    c.stderr(std::process::Stdio::piped());
-    for (k, v) in envs {
-        c.env(k, v);
-    }
-    let child = c.spawn().map_err(|e| format!("exec failed: {e}"))?;
-    if let Ok(mut slot) = active_child.lock() {
-        *slot = Some(child);
-    } else {
-        return Err("failed to track child process".to_string());
-    }
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            if let Ok(mut slot) = active_child.lock()
-                && let Some(mut c) = slot.take()
-            {
-                kill_child_process(&mut c);
-            }
-            return Err("cancelled".to_string());
-        }
-        let status = {
-            if let Ok(mut slot) = active_child.lock() {
-                if let Some(c) = slot.as_mut() {
-                    match c.try_wait() {
-                        Ok(Some(s)) => Some((s, slot.take())),
-                        Ok(None) => None,
-                        Err(e) => return Err(format!("wait failed: {e}")),
-                    }
-                } else {
-                    return Err("cancelled".to_string());
-                }
-            } else {
-                return Err("failed to track child process".to_string());
-            }
-        };
-        if let Some((status, child_opt)) = status {
-            let mut child = child_opt.ok_or_else(|| "cancelled".to_string())?;
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            if let Some(mut o) = child.stdout.take() {
-                use std::io::Read;
-                let _ = o.read_to_end(&mut stdout);
-            }
-            if let Some(mut e) = child.stderr.take() {
-                use std::io::Read;
-                let _ = e.read_to_end(&mut stderr);
-            }
-            let _ = child.wait();
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".to_string());
-            }
-            if !status.success() {
-                let stderr_s = String::from_utf8_lossy(&stderr).trim().to_string();
-                return Err(if stderr_s.is_empty() {
-                    format!("command failed: {}", status)
-                } else {
-                    stderr_s
-                });
-            }
-            return Ok(String::from_utf8_lossy(&stdout).trim().to_string());
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-}
-
 fn run_shell_status(
     cmd: &str,
     envs: &[(&str, &str)],
@@ -451,82 +376,7 @@ fn run_shell_status(
     }
 }
 
-pub(crate) fn generate_response(
-    transcript: &str,
-    cfg: &RespondConfig,
-    cancel: &Arc<AtomicBool>,
-    active_child: &Arc<Mutex<Option<std::process::Child>>>,
-) -> Result<String, String> {
-    if !cfg.respond_command.trim().is_empty() {
-        return run_shell_stdout(
-            &cfg.respond_command,
-            &[("TRANSCRIPT", transcript)],
-            cancel,
-            active_child,
-        );
-    }
-
-    let script = r#"
-set -euo pipefail
-if command -v q-rs >/dev/null 2>&1; then
-  if command -v q-context_builder >/dev/null 2>&1; then
-    system_prompt="$(q-context_builder assist)"
-    q-rs --prompt "$system_prompt" run "$TRANSCRIPT"
-  else
-    q-rs run "$TRANSCRIPT"
-  fi
-else
-  echo "q-rs not found to generate response" >&2
-  exit 127
-fi
-"#;
-    run_shell_stdout(script, &[("TRANSCRIPT", transcript)], cancel, active_child)
-}
-
-pub(crate) fn generate_response_streaming(
-    transcript: &str,
-    cfg: &RespondConfig,
-    daemon_url: &str,
-    cancel: &Arc<AtomicBool>,
-    weak: &slint_interpreter::Weak<ComponentInstance>,
-) -> Result<String, String> {
-    let system_prompt = system_prompt_assist();
-    let opts = super::streaming::StreamOptions {
-        llm_url: cfg.llm_url.clone(),
-        model: cfg.llm_model.clone(),
-        system_prompt,
-        tts_url: daemon_url.to_string(),
-        tts_command: cfg.tts_command.clone(),
-    };
-    let weak = weak.clone();
-    super::streaming::stream_and_speak(&opts, transcript, cancel, &|partial| {
-        let partial = partial.to_string();
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            VoiceView::new(&app).set_response(&partial);
-        });
-    })
-}
-
-const SPEECH_SUFFIX: &str = "You are speaking with the user via voice (the text will be synthesized and played aloud). Answer in Brazilian Portuguese. Use short, direct sentences, no more than one or two breaths each. No markdown, no lists, no asterisks, no code, no emoji. Do not repeat the question. Prefer two or three sentences.";
-
-fn system_prompt_assist() -> String {
-    let script = "q-context_builder assist 2>/dev/null";
-    let out = std::process::Command::new("bash")
-        .arg("-lc")
-        .arg(script)
-        .output();
-    let base = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        _ => String::new(),
-    };
-    if base.is_empty() {
-        SPEECH_SUFFIX.to_string()
-    } else {
-        format!("{base}\n\n{SPEECH_SUFFIX}")
-    }
-}
-
-pub(crate) fn speak_response(
+pub fn speak_response(
     text: &str,
     cfg: &RespondConfig,
     cancel: &Arc<AtomicBool>,
@@ -949,13 +799,11 @@ pub fn run_capture_ui_with(
         let recording_state = behavior.recording();
         let transcribing_state = behavior.transcribing();
         let responding_state = behavior.responding();
-        let speaking_state = behavior.speaking();
         let success_state = behavior.success("");
         let respond_cfg = respond_cfg.clone();
         let respond_default = respond;
         let generation = generation.clone();
         let cancel_flag = cancel_flag.clone();
-        let active_child = active_child.clone();
         let stream_ctl = stream.clone();
         let _ = app.set_callback("send", move |_args| {
             if finishing.load(Ordering::SeqCst) {
@@ -995,12 +843,10 @@ pub fn run_capture_ui_with(
             let idle_state = idle_state.clone();
             let transcribing_state = transcribing_state.clone();
             let responding_state = responding_state.clone();
-            let speaking_state = speaking_state.clone();
             let success_state = success_state.clone();
             let respond_cfg = respond_cfg.clone();
             let generation = generation.clone();
             let cancel_flag = cancel_flag.clone();
-            let active_child = active_child.clone();
             cancel_flag.store(false, Ordering::SeqCst);
             let my_gen = generation.load(Ordering::SeqCst);
             let (respond_now, hold_now) = if let Some(app) = weak.upgrade() {
@@ -1054,74 +900,20 @@ pub fn run_capture_ui_with(
                             animate_waveform(&recent_anim, &anim_flag, false)
                         });
 
-                        if respond_cfg.respond_stream {
-                            let resp = generate_response_streaming(
-                                &transcript,
-                                &respond_cfg,
-                                &base_url,
-                                &cancel_flag,
-                                &weak,
-                            );
-                            anim_run.store(false, Ordering::Relaxed);
-                            let _ = anim_handle.join();
-                            if is_stale() {
-                                return;
-                            }
-                            match resp {
-                                Ok(answer) => {
-                                    if is_stale() {
-                                        return;
-                                    }
-                                    if let Ok(mut o) = outcome.lock() {
-                                        *o = Some(CaptureOutcome::Responded(Ok(answer.clone())));
-                                    }
-                                    println!("{answer}");
-                                    let _ = std::io::Write::flush(&mut std::io::stdout());
-                                    let st = success_state.clone();
-                                    let idle = idle_state.clone();
-                                    let _ = weak.upgrade_in_event_loop(move |app| {
-                                        VoiceView::new(&app).idle();
-                                        apply_state(&app, &st);
-                                    });
-                                    finishing.store(false, Ordering::SeqCst);
-                                    thread::sleep(Duration::from_millis(1200));
-                                    if is_stale() {
-                                        return;
-                                    }
-                                    let _ = weak.upgrade_in_event_loop(move |app| {
-                                        let view = VoiceView::new(&app);
-                                        view.idle();
-                                        view.clear_response();
-                                        apply_state(&app, &idle);
-                                    });
-                                }
-                                Err(e) => {
-                                    if is_stale() || e == "cancelled" {
-                                        return;
-                                    }
-                                    eprintln!("[voice] respond failed: {e}");
-                                    if let Ok(mut o) = outcome.lock() {
-                                        *o = Some(CaptureOutcome::Responded(Err(e.clone())));
-                                    }
-                                    let err_state = UiState {
-                                        status_text: "Failed to respond".into(),
-                                        status_color: "#f7768e".into(),
-                                    };
-                                    let _ = weak.upgrade_in_event_loop(move |app| {
-                                        VoiceView::new(&app).set_busy(false);
-                                        apply_state(&app, &err_state);
-                                    });
-                                    finishing.store(false, Ordering::SeqCst);
-                                }
-                            }
-                            return;
-                        }
-
-                        let resp = generate_response(
+                        let tts = super::streaming::TtsOptions {
+                            tts_url: base_url.clone(),
+                            tts_command: respond_cfg.tts_command.clone(),
+                        };
+                        let resp = super::ai_client::respond_via_ai(
                             &transcript,
-                            &respond_cfg,
+                            &tts,
                             &cancel_flag,
-                            &active_child,
+                            &|partial| {
+                                let partial = partial.to_string();
+                                let _ = weak.upgrade_in_event_loop(move |app| {
+                                    VoiceView::new(&app).set_response(&partial);
+                                });
+                            },
                         );
                         anim_run.store(false, Ordering::Relaxed);
                         let _ = anim_handle.join();
@@ -1134,38 +926,11 @@ pub fn run_capture_ui_with(
                                 if is_stale() {
                                     return;
                                 }
-                                let answer_ui = answer.clone();
-                                let st = speaking_state.clone();
-                                let _ = weak.upgrade_in_event_loop(move |app| {
-                                    VoiceView::new(&app).set_response(&answer_ui);
-                                    apply_state(&app, &st);
-                                });
-
-                                let anim_run = Arc::new(AtomicBool::new(true));
-                                let anim_flag = anim_run.clone();
-                                let recent_anim = recent_for_send.clone();
-                                let anim_handle = thread::spawn(move || {
-                                    animate_waveform(&recent_anim, &anim_flag, true)
-                                });
-                                let tts_res = speak_response(
-                                    &answer,
-                                    &respond_cfg,
-                                    &cancel_flag,
-                                    &active_child,
-                                );
-                                anim_run.store(false, Ordering::Relaxed);
-                                let _ = anim_handle.join();
-                                if is_stale() {
-                                    return;
-                                }
-
                                 if let Ok(mut o) = outcome.lock() {
                                     *o = Some(CaptureOutcome::Responded(Ok(answer.clone())));
                                 }
-
                                 println!("{answer}");
                                 let _ = std::io::Write::flush(&mut std::io::stdout());
-                                let _ = tts_res;
                                 let st = success_state.clone();
                                 let idle = idle_state.clone();
                                 let _ = weak.upgrade_in_event_loop(move |app| {

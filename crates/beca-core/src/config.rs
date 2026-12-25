@@ -1,5 +1,6 @@
 use beca_widgets::WidgetId;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -349,19 +350,32 @@ pub struct VoiceModuleConfig {
 
     pub respond: bool,
 
+    /// Legado: modelos/tools/MCP agora vêm de `[modules.ai]` via `ai.ctl submit-voice`.
+    #[deprecated(note = "use [modules.ai] + ai.ctl submit-voice; mantido só para configs antigas")]
     pub respond_command: String,
 
     pub tts_command: String,
 
+    /// Legado: streaming de IA agora é feito pelo residente `beca-ai`.
+    #[deprecated(note = "voz sempre usa streaming via ai.ctl submit-voice")]
     pub respond_stream: bool,
 
+    /// Legado: URL do LLM agora vem de `[modules.ai].url`.
+    #[deprecated(note = "use [modules.ai].url")]
     pub llm_url: String,
 
+    /// Legado: modelo agora vem de `[modules.ai].model`.
+    #[deprecated(note = "use [modules.ai].model")]
     pub llm_model: String,
+
+    /// Legado: fallbacks agora vêm de `[modules.ai].fallback_models`.
+    #[deprecated(note = "use [modules.ai].fallback_models")]
+    pub fallback_models: Vec<String>,
     pub ui: VoiceUiConfig,
     pub wake: VoiceWakeConfig,
 }
 
+#[allow(deprecated)]
 impl Default for VoiceModuleConfig {
     fn default() -> Self {
         Self {
@@ -377,6 +391,7 @@ impl Default for VoiceModuleConfig {
             respond_stream: false,
             llm_url: "http://127.0.0.1:8787".into(),
             llm_model: "openrouter/openrouter/free".into(),
+            fallback_models: vec!["groq/openai/gpt-oss-20b".into()],
             ui: VoiceUiConfig::default(),
             wake: VoiceWakeConfig::default(),
         }
@@ -413,8 +428,22 @@ pub struct AiModuleConfig {
     pub enabled: bool,
     pub url: String,
     pub model: String,
+    /// Modelos tentados automaticamente (mesmo endpoint/chave) se o modelo
+    /// principal falhar antes de produzir saída (ex.: HTTP 429/5xx/rede).
+    pub fallback_models: Vec<String>,
     pub system_prompt: String,
     pub max_messages: usize,
+    /// Chave de API do provedor (vazio usa `api_key_env`).
+    pub api_key: String,
+    /// Variável de ambiente de onde ler a chave quando `api_key` está vazia.
+    pub api_key_env: String,
+    /// Arquivo com a chave (uma linha; `~` expande para `$HOME`) usando como
+    /// fallback quando `api_key` e a variável de ambiente não estão definidas.
+    pub api_key_file: String,
+    pub tools: AiToolsConfig,
+    pub memory: AiMemoryConfig,
+    pub skills: AiSkillsConfig,
+    pub mcp: AiMcpConfig,
     pub prompt_width: u32,
     pub prompt_height: u32,
     pub sidebar_width: u32,
@@ -422,14 +451,232 @@ pub struct AiModuleConfig {
     pub margin: u32,
 }
 
+/// Política e limites das ferramentas que o agente AI pode executar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiToolsConfig {
+    pub enabled: bool,
+    /// `home` (só `$HOME` liberado por padrão; fora pede confirmação) ou `all`.
+    pub scope: String,
+    /// Padrões de caminho sempre negados (vencem tudo).
+    pub deny: Vec<String>,
+    /// Padrões de caminho que sempre pedem confirmação.
+    pub ask: Vec<String>,
+    pub shell_enabled: bool,
+    pub shell_timeout_secs: u64,
+    /// Habilita `shell_session` (comandos em background com ciclo de vida próprio).
+    pub shell_sessions_enabled: bool,
+    /// Habilita `fs_patch` (patch multi-arquivo).
+    pub patch_enabled: bool,
+    pub web_enabled: bool,
+    /// Provedor de busca: `auto`, `firecrawl`, `brave`, `tavily`, `searxng` ou `duckduckgo`.
+    pub web_search_provider: String,
+    /// Chave explícita do provedor de busca (opcional).
+    pub web_search_api_key: String,
+    /// Variável de ambiente com a chave do provedor de busca.
+    pub web_search_api_key_env: String,
+    /// Arquivo com a chave do provedor de busca (uma linha; `~/` expandido).
+    pub web_search_api_key_file: String,
+    /// URL base de uma instância SearXNG (formato JSON).
+    pub searxng_url: String,
+    /// Quantidade máxima de resultados de busca.
+    pub web_max_results: usize,
+    /// Habilita as ferramentas desktop (`beca_notify`, `beca_clipboard`,
+    /// `beca_audio`, `beca_media`, `beca_mod`).
+    pub desktop_enabled: bool,
+    /// Exige confirmação para ler o clipboard (`beca_clipboard` action=read).
+    pub clipboard_read_ask: bool,
+    /// Nomes de ferramentas desativadas individualmente (qualquer tool,
+    /// inclusive MCP). Pode ser alterado pela UI de ferramentas.
+    pub disabled_tools: Vec<String>,
+    /// Habilita `subagent` (subtarefa com contexto isolado).
+    pub subagent_enabled: bool,
+    /// Rodadas máximas do subagente.
+    pub subagent_max_rounds: usize,
+    pub max_tool_rounds: usize,
+    pub max_calls_per_round: usize,
+    /// Limite de bytes das saídas de ferramenta enviadas ao modelo.
+    pub max_output_bytes: usize,
+    /// Chave opcional do Firecrawl para `web.search` (legado; equivale a provedor firecrawl).
+    pub firecrawl_api_key: String,
+    /// Timeout da ferramenta `question` em segundos.
+    pub question_timeout_secs: u64,
+}
+
+impl Default for AiToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            scope: "home".into(),
+            deny: Vec::new(),
+            ask: Vec::new(),
+            shell_enabled: true,
+            shell_timeout_secs: 30,
+            shell_sessions_enabled: true,
+            patch_enabled: true,
+            web_enabled: true,
+            web_search_provider: "auto".into(),
+            web_search_api_key: String::new(),
+            web_search_api_key_env: String::new(),
+            web_search_api_key_file: String::new(),
+            searxng_url: String::new(),
+            web_max_results: 5,
+            desktop_enabled: true,
+            clipboard_read_ask: true,
+            disabled_tools: Vec::new(),
+            subagent_enabled: true,
+            subagent_max_rounds: 6,
+            max_tool_rounds: 8,
+            max_calls_per_round: 16,
+            max_output_bytes: 32 * 1024,
+            firecrawl_api_key: String::new(),
+            question_timeout_secs: 120,
+        }
+    }
+}
+
+/// Memória persistente do assistente (`memory` tool + injeção no prompt).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiMemoryConfig {
+    pub enabled: bool,
+    /// Caminho do arquivo JSON (vazio = `$XDG_STATE_HOME/beca/ai/memory.json`).
+    pub file: String,
+    pub max_entries: usize,
+    pub inject_max: usize,
+}
+
+impl Default for AiMemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            file: String::new(),
+            max_entries: 200,
+            inject_max: 20,
+        }
+    }
+}
+
+/// Skills/playbooks em markdown (`skill` tool + catálogo no prompt).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSkillsConfig {
+    pub enabled: bool,
+    pub dirs: Vec<String>,
+}
+
+impl Default for AiSkillsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dirs: vec!["~/.config/beca/skills".into()],
+        }
+    }
+}
+
+/// Configuração do cliente MCP (Model Context Protocol).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiMcpConfig {
+    pub enabled: bool,
+    pub startup_timeout_secs: u64,
+    pub servers: BTreeMap<String, McpServerConfig>,
+}
+
+impl Default for AiMcpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            startup_timeout_secs: 5,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Um servidor MCP via transporte stdio.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    pub command: String,
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// `true` libera as tools do servidor sem confirmação; `false` pede sempre.
+    pub trusted: bool,
+    pub timeout_secs: u64,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            enabled: true,
+            trusted: false,
+            timeout_secs: 30,
+        }
+    }
+}
+
+impl AiModuleConfig {
+    /// Chave efetiva: `api_key` explícita, senão a variável de `api_key_env`,
+    /// senão o conteúdo de `api_key_file`.
+    pub fn resolved_api_key(&self) -> String {
+        if !self.api_key.trim().is_empty() {
+            return self.api_key.trim().to_string();
+        }
+        let name = if self.api_key_env.trim().is_empty() {
+            "BECA_AI_API_KEY"
+        } else {
+            self.api_key_env.trim()
+        };
+        if let Ok(value) = std::env::var(name)
+            && !value.trim().is_empty()
+        {
+            return value.trim().to_string();
+        }
+        if !self.api_key_file.trim().is_empty() {
+            let raw = self.api_key_file.trim();
+            let path = if let Some(rest) = raw.strip_prefix("~/") {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .map(|home| home.join(rest))
+            } else {
+                Some(std::path::PathBuf::from(raw))
+            };
+            if let Some(path) = path
+                && let Ok(value) = std::fs::read_to_string(path)
+            {
+                return value.trim().to_string();
+            }
+        }
+        String::new()
+    }
+}
+
 impl Default for AiModuleConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            url: "http://127.0.0.1:8787".into(),
-            model: "openrouter/openrouter/free".into(),
+            url: "https://openrouter.ai/api/v1".into(),
+            model: "openrouter/free".into(),
+            fallback_models: Vec::new(),
             system_prompt: String::new(),
             max_messages: 40,
+            api_key: String::new(),
+            api_key_env: "OPENROUTER_API_KEY".into(),
+            api_key_file: String::new(),
+            tools: AiToolsConfig::default(),
+            memory: AiMemoryConfig::default(),
+            skills: AiSkillsConfig::default(),
+            mcp: AiMcpConfig::default(),
             prompt_width: 900,
             prompt_height: 96,
             sidebar_width: 380,
@@ -582,6 +829,59 @@ pub fn set_voice_wake_enabled_in(path: &Path, enabled: bool) -> Result<(), Strin
     fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// Persiste a ativação/desativação de uma ferramenta de IA em
+/// `[modules.ai.tools] disabled_tools`, preservando comentários e o restante
+/// do arquivo.
+pub fn set_ai_tool_enabled(tool: &str, enabled: bool) -> Result<(), String> {
+    let paths = BecaPaths::resolve();
+    set_ai_tool_enabled_in(&paths.config_file, tool, enabled)
+}
+
+pub fn set_ai_tool_enabled_in(path: &Path, tool: &str, enabled: bool) -> Result<(), String> {
+    let tool = tool.trim();
+    if tool.is_empty() {
+        return Err("tool name must not be empty".into());
+    }
+    let content = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut doc = content
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let modules = doc
+        .as_table_mut()
+        .entry("modules")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .ok_or_else(|| "`modules` is not a table".to_string())?;
+    let ai = modules
+        .entry("ai")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .ok_or_else(|| "`modules.ai` is not a table".to_string())?;
+    let tools = ai
+        .entry("tools")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .ok_or_else(|| "`modules.ai.tools` is not a table".to_string())?;
+    let disabled = tools
+        .entry("disabled_tools")
+        .or_insert(toml_edit::value(toml_edit::Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| "`modules.ai.tools.disabled_tools` is not an array".to_string())?;
+    let mut changed = false;
+    if enabled {
+        let before = disabled.len();
+        disabled.retain(|value| value.as_str() != Some(tool));
+        changed = disabled.len() != before;
+    } else if !disabled.iter().any(|value| value.as_str() == Some(tool)) {
+        disabled.push(tool);
+        changed = true;
+    }
+    if changed {
+        fs::write(path, doc.to_string()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +907,85 @@ followup_timeout_ms = 5000
         assert_eq!(cfg.modules.voice.wake.phrase, "oi mefisto");
         assert_eq!(cfg.modules.voice.wake.aliases, vec!["oi mefisto"]);
         assert_eq!(cfg.modules.voice.wake.followup_timeout_ms, 5000);
+    }
+
+    #[test]
+    fn ai_tools_mcp_memory_skills_config_parse() {
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.ai.tools]
+web_search_provider = "brave"
+web_search_api_key = "k"
+web_max_results = 3
+question_timeout_secs = 45
+shell_sessions_enabled = false
+patch_enabled = false
+subagent_enabled = false
+subagent_max_rounds = 2
+
+[modules.ai.memory]
+enabled = true
+file = "~/mem.json"
+max_entries = 10
+inject_max = 4
+
+[modules.ai.skills]
+dirs = ["~/a", "~/b"]
+
+[modules.ai.mcp]
+startup_timeout_secs = 2
+
+[modules.ai.mcp.servers.demo]
+command = "echo"
+args = ["hi"]
+env = { FOO = "bar" }
+trusted = true
+timeout_secs = 9
+"#,
+        )
+        .expect("config should parse");
+        let ai = cfg.modules.ai;
+        assert_eq!(ai.tools.web_search_provider, "brave");
+        assert_eq!(ai.tools.web_max_results, 3);
+        assert_eq!(ai.tools.question_timeout_secs, 45);
+        assert!(!ai.tools.shell_sessions_enabled);
+        assert!(!ai.tools.patch_enabled);
+        assert!(!ai.tools.subagent_enabled);
+        assert_eq!(ai.tools.subagent_max_rounds, 2);
+        assert_eq!(ai.memory.file, "~/mem.json");
+        assert_eq!(ai.memory.max_entries, 10);
+        assert_eq!(ai.skills.dirs, vec!["~/a", "~/b"]);
+        assert_eq!(ai.mcp.startup_timeout_secs, 2);
+        let server = ai.mcp.servers.get("demo").expect("server");
+        assert_eq!(server.command, "echo");
+        assert!(server.enabled);
+        assert!(server.trusted);
+        assert_eq!(server.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(server.timeout_secs, 9);
+
+        let defaults = AiModuleConfig::default();
+        assert!(defaults.memory.enabled);
+        assert!(defaults.skills.enabled);
+        assert!(defaults.mcp.enabled);
+        assert!(defaults.tools.web_search_provider == "auto");
+        assert!(defaults.tools.shell_sessions_enabled);
+        assert!(defaults.tools.patch_enabled);
+        assert!(defaults.tools.subagent_enabled);
+    }
+
+    #[test]
+    fn mcp_trusted_defaults_to_false() {
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.ai.mcp.servers.demo]
+command = "echo"
+args = ["hi"]
+"#,
+        )
+        .expect("config should parse");
+        let server = cfg.modules.ai.mcp.servers.get("demo").expect("server");
+        // `trusted=false` por padrão: nunca executa sem confirmação.
+        assert!(!server.trusted);
     }
 
     #[test]
@@ -750,5 +1129,74 @@ center = ["launcher"]
         );
         assert_eq!(cfg.widget.clock.format, "%H:%M");
         assert_eq!(cfg.widget.launcher.label, "Apps");
+    }
+
+    #[test]
+    fn desktop_tools_config_defaults_and_overrides() {
+        let cfg = Config::default();
+        assert!(cfg.modules.ai.tools.desktop_enabled);
+        assert!(cfg.modules.ai.tools.clipboard_read_ask);
+        assert!(cfg.modules.ai.tools.disabled_tools.is_empty());
+
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.ai.tools]
+desktop_enabled = false
+clipboard_read_ask = false
+disabled_tools = ["shell", "web_fetch"]
+"#,
+        )
+        .expect("desktop config should parse");
+        assert!(!cfg.modules.ai.tools.desktop_enabled);
+        assert!(!cfg.modules.ai.tools.clipboard_read_ask);
+        assert_eq!(
+            cfg.modules.ai.tools.disabled_tools,
+            vec!["shell".to_string(), "web_fetch".to_string()]
+        );
+    }
+
+    #[test]
+    fn set_ai_tool_enabled_persists_without_losing_comments() {
+        let base = std::env::temp_dir().join(format!("beca-ai-tool-toggle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("config.toml");
+        std::fs::write(
+            &path,
+            r#"# top comment
+[modules.ai.tools]
+enabled = true # keep me
+scope = "home"
+
+[modules.ai.memory]
+enabled = true
+"#,
+        )
+        .unwrap();
+
+        set_ai_tool_enabled_in(&path, "shell", false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# top comment"));
+        assert!(saved.contains("enabled = true # keep me"));
+        assert!(saved.contains("disabled_tools = ["));
+
+        let parsed: Config = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed.modules.ai.tools.disabled_tools, vec!["shell"]);
+        assert!(parsed.modules.ai.memory.enabled);
+
+        // Idempotente: desativar de novo não duplica.
+        set_ai_tool_enabled_in(&path, "shell", false).unwrap();
+        let parsed: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.modules.ai.tools.disabled_tools, vec!["shell"]);
+
+        set_ai_tool_enabled_in(&path, "shell", true).unwrap();
+        let parsed: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(parsed.modules.ai.tools.disabled_tools.is_empty());
+
+        set_ai_tool_enabled_in(&path, "web_fetch", false).unwrap();
+        let parsed: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.modules.ai.tools.disabled_tools, vec!["web_fetch"]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -110,6 +110,40 @@ fn voice_ctl_path() -> PathBuf {
     }
 }
 
+/// Garante que o residente `beca-ai` (`ai.ctl`) esteja ativo antes de submeter
+/// um transcript de voz. O daemon já faz o mesmo via `control::ensure_resident_ai`;
+/// este caminho cobre execuções `--local` e wake-originadas.
+fn ensure_ai_resident() -> Result<()> {
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let ctl = beca_ui::voice::ai_client::control_socket_path();
+    if UnixStream::connect(&ctl).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&ctl);
+    let log = if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        PathBuf::from(dir).join("beca").join("ai-serve.log")
+    } else {
+        beca_core::config::BecaPaths::resolve()
+            .config_dir
+            .join("ai-serve.log")
+    };
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("beca"));
+    beca_process::spawn_logged(&exe, &["mod", "--local", "ai:serve"], &log)
+        .map_err(|error| anyhow::anyhow!("spawn ai:serve failed: {error}"))?;
+    for _ in 0..100 {
+        if UnixStream::connect(&ctl).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bail!("resident AI started but ai.ctl is not ready")
+}
+
 fn run_voice_session(args: &[String]) -> Result<()> {
     let t0 = std::time::Instant::now();
 
@@ -119,11 +153,7 @@ fn run_voice_session(args: &[String]) -> Result<()> {
     let theme = resolved.theme.voice_theme();
     let ui_texts = ui_texts_from_config(&voice.ui);
     let respond_cfg = beca_ui::voice::RespondConfig {
-        respond_command: voice.respond_command.clone(),
         tts_command: voice.tts_command.clone(),
-        respond_stream: voice.respond_stream,
-        llm_url: voice.llm_url.clone(),
-        llm_model: voice.llm_model.clone(),
     };
 
     let mut hold = voice.mode == beca_core::config::VoiceMode::Hold;
@@ -164,6 +194,9 @@ fn run_voice_session(args: &[String]) -> Result<()> {
         hold,
         respond,
     };
+    if respond {
+        ensure_ai_resident()?;
+    }
     beca_ui::voice::run_configured(
         vc_args,
         theme,
@@ -180,11 +213,7 @@ fn run_quick_session(args: &[String]) -> Result<()> {
     let theme = resolved.theme.voice_theme();
     let ui_texts = ui_texts_from_config(&voice.ui);
     let respond_cfg = beca_ui::voice::RespondConfig {
-        respond_command: voice.respond_command.clone(),
         tts_command: voice.tts_command.clone(),
-        respond_stream: voice.respond_stream,
-        llm_url: voice.llm_url.clone(),
-        llm_model: voice.llm_model.clone(),
     };
     let mut respond = voice.respond;
     let mut out: Option<PathBuf> = None;
@@ -202,6 +231,9 @@ fn run_quick_session(args: &[String]) -> Result<()> {
         }
     }
     let out_path = out.unwrap_or_else(beca_ui::voice::default_output_path);
+    if respond {
+        ensure_ai_resident()?;
+    }
     beca_ui::voice::quick::run_quick(
         &out_path,
         &voice.daemon_url,
@@ -280,13 +312,12 @@ fn run_converse_session(_args: &[String]) -> Result<()> {
     let voice = &resolved.config.modules.voice;
     let theme = resolved.theme.voice_theme();
     let respond_cfg = beca_ui::voice::RespondConfig {
-        respond_command: voice.respond_command.clone(),
         tts_command: voice.tts_command.clone(),
-        respond_stream: voice.respond_stream,
-        llm_url: voice.llm_url.clone(),
-        llm_model: voice.llm_model.clone(),
     };
     let base_url = voice.daemon_url.clone();
+    if voice.respond {
+        ensure_ai_resident()?;
+    }
     beca_ui::voice::run_conversation(&base_url, respond_cfg, theme).map_err(|e| anyhow::anyhow!(e))
 }
 
@@ -364,24 +395,23 @@ fn run_wake_reply_session(event: beca_ui::voice::WakeEvent) {
     let voice = &resolved.config.modules.voice;
     let theme = resolved.theme.voice_theme();
     let respond_cfg = beca_ui::voice::RespondConfig {
-        respond_command: voice.respond_command.clone(),
         tts_command: voice.tts_command.clone(),
-        respond_stream: voice.respond_stream,
-        llm_url: voice.llm_url.clone(),
-        llm_model: voice.llm_model.clone(),
     };
     let question = if event.question.trim().is_empty() {
         None
     } else {
         Some(event.question)
     };
-    if let Err(e) = beca_ui::voice::run_wake_reply(
-        &voice.daemon_url,
-        respond_cfg,
-        theme,
-        question,
-        voice.wake.followup_timeout_ms,
-    ) {
+    if let Err(e) = ensure_ai_resident().and_then(|_| {
+        beca_ui::voice::run_wake_reply(
+            &voice.daemon_url,
+            respond_cfg,
+            theme,
+            question,
+            voice.wake.followup_timeout_ms,
+        )
+        .map_err(|e| anyhow::anyhow!(e))
+    }) {
         eprintln!("[voice][wake] reply session failed: {e}");
     }
 }
@@ -648,11 +678,7 @@ pub fn dispatch(action: &str, args: &[String]) -> Result<()> {
             let theme = resolved.theme.voice_theme();
             let ui_texts = ui_texts_from_config(&voice.ui);
             let respond_cfg = beca_ui::voice::RespondConfig {
-                respond_command: voice.respond_command.clone(),
                 tts_command: voice.tts_command.clone(),
-                respond_stream: voice.respond_stream,
-                llm_url: voice.llm_url.clone(),
-                llm_model: voice.llm_model.clone(),
             };
             let mut input: Option<PathBuf> = None;
             let mut it = args.iter();

@@ -87,20 +87,35 @@ pub fn handle(target: &str, args: &[String]) -> Option<Value> {
             response["target"] = json!(target);
             Some(response)
         }
-        "show" => Some(match control::ensure_resident_voice() {
-            Ok(pid) => match control::send_voice_control("show") {
-                Ok(_) => json!({"ok": true, "target": target, "mode": "resident", "pid": pid}),
+        "show" | "assistant" | "show-assistant" => {
+            if beca_core::config::load().config.modules.voice.respond
+                && let Err(error) = control::ensure_resident_ai()
+            {
+                return Some(json!({"ok": false, "error": error, "target": target}));
+            }
+            let cmd = if action.starts_with("assistant") {
+                "show-assistant"
+            } else {
+                "show"
+            };
+            Some(match control::ensure_resident_voice() {
+                Ok(pid) => match control::send_voice_control(cmd) {
+                    Ok(_) => json!({"ok": true, "target": target, "mode": "resident", "pid": pid}),
+                    Err(error) => json!({"ok": false, "error": error, "target": target}),
+                },
                 Err(error) => json!({"ok": false, "error": error, "target": target}),
-            },
-            Err(error) => json!({"ok": false, "error": error, "target": target}),
-        }),
-        "assistant" | "show-assistant" => Some(match control::ensure_resident_voice() {
-            Ok(pid) => match control::send_voice_control("show-assistant") {
-                Ok(_) => json!({"ok": true, "target": target, "mode": "resident", "pid": pid}),
-                Err(error) => json!({"ok": false, "error": error, "target": target}),
-            },
-            Err(error) => json!({"ok": false, "error": error, "target": target}),
-        }),
+            })
+        }
+        "quick" | "converse" => {
+            // Voz usa o residente `beca-ai` para IA; garante que ele suba antes
+            // de encaminhar ao processo local de voz.
+            if beca_core::config::load().config.modules.voice.respond
+                && let Err(error) = control::ensure_resident_ai()
+            {
+                return Some(json!({"ok": false, "error": error, "target": target}));
+            }
+            None
+        }
         "hide" => Some(match control::send_voice_control("hide") {
             Ok(_) => json!({"ok": true, "target": target}),
             Err(error) => json!({"ok": false, "error": error, "target": target}),

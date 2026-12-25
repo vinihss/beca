@@ -8,5 +8,18 @@
       "beca",
       "global"
     ]
+  },
+  "mcp": {
+    "servers": {
+      "raggai": {
+        "type": "local",
+        "command": [
+          "bun",
+          "run",
+          "/home/vinicius/rag-ui/raggai/src/mcp.ts"
+        ],
+        "protocol": "legacy"
+      }
+    }
   }
 }

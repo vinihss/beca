@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { AiMessage } from "ai_types.slint";
+import { AiMessage, AiTool } from "ai_types.slint";
 
 export component AiHistoryWindow inherits Window {
     title: "beca";
@@ -12,9 +12,21 @@ export component AiHistoryWindow inherits Window {
     in-out property <[AiMessage]> messages: [];
     in-out property <string> session-id: "";
     in-out property <bool> busy: false;
+    in-out property <bool> confirming: false;
+    in-out property <string> confirm-text: "";
+    in-out property <bool> asking: false;
+    in-out property <string> question-text: "";
+    in-out property <[string]> question-options: [];
+    in-out property <[AiTool]> tools: [];
+    in-out property <bool> tools-open: false;
 
     callback new_session_requested();
     callback close_requested();
+    callback confirm_allow();
+    callback confirm_deny();
+    callback question_answer(string);
+    callback tools_toggle();
+    callback tool_toggled(string, bool);
 
     VerticalLayout {
         padding: 0px;
@@ -52,7 +64,34 @@ export component AiHistoryWindow inherits Window {
                 }
 
                 Rectangle {
-                    width: 100px;
+                    width: 78px;
+                    height: 32px;
+                    horizontal-stretch: 0;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.tools-open ? Theme.accent : Theme.card-border;
+                    background: tools-touch.has-hover ? Theme.surface-alt : Theme.surface;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Ferramentas";
+                        color: Theme.text-main;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    tools-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.tools_toggle(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 90px;
                     height: 32px;
                     horizontal-stretch: 0;
                     border-radius: 8px;
@@ -105,6 +144,279 @@ export component AiHistoryWindow inherits Window {
             }
         }
 
+        if root.confirming : Rectangle {
+            height: 96px;
+            background: Theme.accent.with-alpha(0.16);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                Text {
+                    text: "Confirmar ferramenta?";
+                    color: Theme.text-strong;
+                    font-size: 12px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.confirm-text;
+                    color: Theme.text-main;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 26px;
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        background: allow-touch.has-hover ? Theme.accent.with-alpha(0.35) : Theme.surface;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Permitir";
+                            color: Theme.text-strong;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        allow-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.confirm_allow(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        background: deny-touch.has-hover ? Theme.surface-alt : Theme.surface;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Negar";
+                            color: Theme.text-main;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        deny-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.confirm_deny(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.asking : Rectangle {
+            height: 116px + root.question-options.length * 30px;
+            background: Theme.accent.with-alpha(0.16);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                Text {
+                    text: "Pergunta do agente";
+                    color: Theme.text-strong;
+                    font-size: 12px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.question-text;
+                    color: Theme.text-main;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+
+                for option in root.question-options : Rectangle {
+                    height: 26px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    background: Theme.surface;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: option;
+                        color: Theme.text-strong;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.question_answer(option); }
+                    }
+                }
+
+                Text {
+                    text: "Clique numa opção ou digite a resposta no prompt.";
+                    color: Theme.text-strong.with-alpha(0.70);
+                    font-size: 10px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        if root.tools-open : Rectangle {
+            height: 220px;
+            background: Theme.card-bg.with-alpha(0.85);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            clip: true;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 18px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Ferramentas do agente";
+                        color: Theme.text-strong;
+                        font-size: 12px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.tools.length + " registradas";
+                        color: Theme.text-strong.with-alpha(0.60);
+                        font-size: 10px;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.tools.length == 0 : Text {
+                    text: "Nenhuma ferramenta registrada.";
+                    color: Theme.text-strong.with-alpha(0.65);
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-stretch: 1;
+                }
+
+                if root.tools.length > 0 : ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-height: max(0px, root.tools.length * 46px);
+
+                    for tool[idx] in root.tools : Rectangle {
+                        y: idx * 46px;
+                        height: 44px;
+                        width: parent.width;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 2px;
+                            width: parent.width - 6px;
+                            height: 42px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: tool.enabled ? Theme.accent.with-alpha(0.55) : Theme.card-border;
+                            background: Theme.surface-alt;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 6px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 1px;
+
+                                    Text {
+                                        text: tool.name;
+                                        color: tool.enabled ? Theme.text-strong : Theme.text-strong.with-alpha(0.65);
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: tool.description;
+                                        color: Theme.text-main.with-alpha(0.75);
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 58px;
+                                    height: 26px;
+                                    horizontal-stretch: 0;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: tool.enabled ? Theme.accent : Theme.card-border;
+                                    background: tool-touch.has-hover
+                                        ? Theme.surface
+                                        : (tool.enabled ? Theme.accent.with-alpha(0.24) : Theme.surface);
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: tool.enabled ? "Ativa" : "Off";
+                                        color: Theme.text-main;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    tool-touch := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.tool_toggled(tool.name, !tool.enabled); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Rectangle {
             vertical-stretch: 1;
             background: Theme.card-bg.with-alpha(0.85);
@@ -148,7 +460,9 @@ export component AiHistoryWindow inherits Window {
                             spacing: 4px;
 
                             Text {
-                                text: message.role == "user" ? "Você:" : "Agente:";
+                                text: message.role == "user"
+                                    ? "Você:"
+                                    : (message.role == "tool" ? "Ferramenta:" : "Agente:");
                                 color: message.role == "user"
                                     ? Theme.accent
                                     : (message.streaming ? Theme.accent : Theme.text-strong);

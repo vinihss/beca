@@ -27,6 +27,10 @@ respond = true
 # Optional shell commands: stdout = answer; $TRANSCRIPT/$TEXT available
 # respond_command = "..."
 # tts_command = "..."
+# Model chain: tried in order when a model fails before producing output (e.g. HTTP 429)
+# llm_url = "http://127.0.0.1:8787"
+# llm_model = "openrouter/openrouter/free"
+# fallback_models = ["groq/openai/gpt-oss-20b"]
 
 [modules.voice.ui]
 # UI/params overrides without recompiling (injected as props)
@@ -49,10 +53,19 @@ followup_timeout_ms = 8000
 
 [modules.ai]
 # AI prompt (bottom, centered) + persistent conversation sidebar (left)
+# Native agent harness (`beca-agent`): streaming + tool calling (fs/web/shell/beca).
 enabled = true
-url = "http://127.0.0.1:8787"                # OpenAI-compatible endpoint
-model = "openrouter/openrouter/free"
-system_prompt = ""
+url = "https://openrouter.ai/api/v1"          # OpenAI-compatible endpoint with tool calling
+model = "openrouter/free"
+# Optional model chain (same endpoint/key): tried automatically when the model
+# fails before producing output (HTTP 429/5xx, network errors). Once a fallback
+# succeeds it stays active for the remaining tool rounds of that request.
+fallback_models = []
+# API key resolution: api_key > api_key_env > api_key_file (single line; supports ~/)
+api_key = ""
+api_key_env = "OPENROUTER_API_KEY"
+api_key_file = ""                            # e.g. "~/.config/beca/ai.key"
+system_prompt = "You are Beca's desktop assistant. Use tools to inspect files, run commands and search the web when needed."
 max_messages = 40
 prompt_width = 900
 prompt_height = 96
@@ -61,6 +74,81 @@ sidebar_height = 700
 margin = 12
 # Prompt/chat are moveable and resizable at runtime (geometry is not persisted yet).
 # Session state: $XDG_STATE_HOME/beca/ai/session.json
+
+# Tool permissions. Defaults: everything inside $HOME is allowed; outside
+# $HOME (e.g. /etc, /usr) or commands matching `ask` ask for confirmation;
+# `deny` patterns always win. `scope = "all"` allows everything not denied.
+[modules.ai.tools]
+enabled = true
+scope = "home"                               # "home" | "all"
+deny = ["~/.ssh", "*.pem"]                   # glob/dir patterns, never allowed
+ask = []                                     # patterns that always require confirmation
+shell_enabled = true                         # bash tool, timeout enforced
+shell_timeout_secs = 30
+shell_sessions_enabled = true                # background bash sessions (`shell_session`)
+patch_enabled = true                         # multi-file apply patch (`fs_patch`)
+# Legado: web_fetch + web_search (tools Rust). Preferir servidores MCP
+# configurados abaixo; estas tools serão descontinuadas.
+web_enabled = true                           # web_fetch + web_search (legado; migrar para MCP)
+web_search_provider = "auto"                 # auto | firecrawl | brave | tavily | searxng | duckduckgo
+web_search_api_key = ""                      # optional explicit provider key
+web_search_api_key_env = ""                  # optional env var with the provider key
+web_search_api_key_file = ""                 # optional file with the key (one line; ~/ expands)
+searxng_url = ""                             # e.g. "http://localhost:8888" (SearXNG JSON search)
+web_max_results = 5                          # max results returned by web_search
+subagent_enabled = true                      # `subagent` tool (isolated context, depth 1)
+subagent_max_rounds = 6
+question_timeout_secs = 120                  # `question` tool waits this long for an answer
+desktop_enabled = true                       # desktop tools: beca_notify/clipboard/audio/media/mod
+clipboard_read_ask = true                    # ask confirmation before reading clipboard
+disabled_tools = []                          # tool names disabled individually (UI "Ferramentas" toggles this)
+max_tool_rounds = 8
+max_calls_per_round = 16
+max_output_bytes = 32768                     # tool output cap sent back to the model
+# firecrawl_api_key = ""                     # legacy alias for the firecrawl provider key
+
+# Persistent assistant memory (`memory` tool + recent entries injected in prompt)
+[modules.ai.memory]
+enabled = true
+file = ""                                    # default: $XDG_STATE_HOME/beca/ai/memory.json
+max_entries = 200
+inject_max = 20
+
+# Markdown skills/playbooks: <dir>/<name>/SKILL.md (frontmatter name/description)
+[modules.ai.skills]
+enabled = true
+dirs = ["~/.config/beca/skills"]
+
+# MCP (Model Context Protocol) stdio servers; tools exposed as mcp_<server>_<tool>
+[modules.ai.mcp]
+enabled = true
+startup_timeout_secs = 5
+
+# [modules.ai.mcp.servers.my_server]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-everything"]
+# env = { API_KEY = "..." }
+# enabled = true
+# trusted = false                            # true = allow without confirmation; false = always ask
+# timeout_secs = 30
+
+# Exemplo: servidor MCP de busca Web (sem chave literal — use api_key_file ou env).
+# [modules.ai.mcp.servers.web_search]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-brave-search"]
+# env = { BRAVE_API_KEY_FILE = "~/.config/beca/brave.key" }
+# enabled = true
+# trusted = false
+# timeout_secs = 30
+
+# Exemplo: servidor MCP do Google Drive (OAuth via arquivo de credenciais; nunca gravar chaves aqui).
+# [modules.ai.mcp.servers.google_drive]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-google-drive"]
+# env = { GOOGLE_CREDENTIALS_FILE = "~/.config/beca/google-credentials.json" }
+# enabled = true
+# trusted = false
+# timeout_secs = 30
 
 # [modules.launcher]
 # enabled = true

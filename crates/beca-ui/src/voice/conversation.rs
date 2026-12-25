@@ -14,7 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ui_loader;
+use crate::voice::ai_client;
 use crate::voice::capture::{self, RespondConfig, VoiceTheme};
+use crate::voice::streaming::TtsOptions;
 use crate::voice::transcribe;
 use crate::voice::view::VoiceView;
 
@@ -288,7 +290,18 @@ fn process_utterance(
     set_status(weak, thinking, thinking_color);
     eprintln!("[beca-converse] you said: {text}");
 
-    match capture::generate_response_streaming(&text, respond_cfg, base_url, cancel, weak) {
+    let tts = TtsOptions {
+        tts_url: base_url.to_string(),
+        tts_command: respond_cfg.tts_command.clone(),
+    };
+    let weak_reply = weak.clone();
+    match ai_client::respond_via_ai(&text, &tts, cancel, &|partial| {
+        let partial = partial.to_string();
+        let weak = weak_reply.clone();
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            VoiceView::new(&app).set_response(&partial);
+        });
+    }) {
         Ok(answer) => {
             eprintln!("[beca-converse] answer: {} chars", answer.chars().count());
         }
@@ -644,13 +657,18 @@ pub fn run_wake_reply(
                     set_status(&weak, "Thinking...", "#e0af68");
                     eprintln!("[beca-wake] you said: {q}");
                 }
-                match capture::generate_response_streaming(
-                    &q,
-                    &respond_cfg,
-                    &base_url,
-                    &stop,
-                    &weak,
-                ) {
+                let tts = TtsOptions {
+                    tts_url: base_url.clone(),
+                    tts_command: respond_cfg.tts_command.clone(),
+                };
+                let weak_reply = weak.clone();
+                match ai_client::respond_via_ai(&q, &tts, &stop, &|partial| {
+                    let partial = partial.to_string();
+                    let weak = weak_reply.clone();
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        VoiceView::new(&app).set_response(&partial);
+                    });
+                }) {
                     Ok(_) => {
                         if !stop.load(Ordering::Relaxed) {
                             thread::sleep(Duration::from_millis(1200));

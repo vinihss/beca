@@ -1,3 +1,4 @@
+pub mod ai_client;
 pub mod capture;
 pub mod conversation;
 pub mod mic;

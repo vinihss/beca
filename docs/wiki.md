@@ -111,13 +111,26 @@ Low-level protocol details must remain isolated at the adapter layer and not spr
 
 ## 3. Crate Responsibilities
 
-The workspace contains 15 crates. Each has defined responsibilities and architectural rules.
+The workspace contains 16 crates. Each has defined responsibilities and architectural rules.
 
 ### beca-cli
 **Responsibility**: Command-line interface and thin command dispatch.
 - `cli.rs` — clap-based CLI with `beca mod` subcommand
 - `commands/` — thin action wrappers (`mod.rs`, `module.rs`, `registry.rs`, output.rs)
 - **Rules**: No UI or daemon code lives here. CLI parsing separate from business logic.
+
+### beca-ai
+**Responsibility**: AI prompt/history UI and resident runner.
+- Prompt window + history sidebar (persistent sessions in `$XDG_STATE_HOME/beca/ai/session.json`)
+- Streaming SSE via `beca-agent`, tool confirmation card, `question` card, tools panel (enable/disable persisted in config) and memory/skills prompt injection
+- **Rules**: Keep tool protocol and policy in `beca-agent`; this crate only owns UI/state wiring.
+
+### beca-agent
+**Responsibility**: Native agent harness (no Slint; synchronous `ureq` + threads).
+- OpenAI-compatible SSE provider, model→tool→model loop with hooks/context/cancellation
+- Shared `ToolRegistry` + `ToolPolicy` (`Allow`/`Ask`/`Deny`)
+- Built-in tools (`fs_*`, `fs_patch`, `shell`, `shell_session`, `web_*`, `question`, `memory`, `skill`, `subagent`, `beca_*` including desktop tools), MCP stdio client, memory and skills stores, disabled-tool filtering
+- **Rules**: No UI dependencies. Blocking work stays off the UI thread; policy denials always win.
 
 ### beca-daemon
 **Responsibility**: Background daemon with IPC protocol and Hyprland bridge.
@@ -271,13 +284,22 @@ CLI flags > environment variables > config.toml > built-in defaults
 - `log_level` — `error|warn|info|debug`
 
 #### `[modules.voice]`
+Audio capture, STT, wake word and TTS. **A voz não chama LLM diretamente:** o
+transcript é enviado ao residente `beca-ai` via `ai.ctl submit-voice`, que usa a
+mesma sessão, histórico, memória, skills, `ToolRegistry`/MCP e `ToolPolicy` do
+chat.
 - `enabled` — Whether the voice module is active
 - `daemon_url` — Override for voice daemon URL (env: `VOICE_DAEMON_URL`, default: `http://127.0.0.1:4100`)
 - `mode` — `"pipe"` (stdout+exit, Hyprland binds compatible) or `"hold"` (UI with result)
 - `prefer_sample_rate` — Default sample rate in Hz
 - `channels` — Number of audio channels
-- `respond` — Whether to respond via LLM and speak via TTS after transcription
+- `respond` — Whether to speak the AI answer via TTS after transcription (IA vem de `[modules.ai]` via `ai.ctl submit-voice`)
+- `tts_command` — Shell command receiving `TEXT` env to synthesize speech
 - `script` — Optional Lua behavior script path (relative to `$XDG_CONFIG_HOME/beca/`)
+
+Legado (mantido para configs antigas, ignorado em runtime): `respond_command`,
+`respond_stream`, `llm_url`, `llm_model`, `fallback_models`. Modelo, memória,
+tools e MCP vêm de `[modules.ai]`.
 
 #### `[modules.voice.ui]`
 UI parameter overrides injected as props without recompile:
@@ -290,8 +312,12 @@ UI parameter overrides injected as props without recompile:
 #### `[modules.ai]`
 AI prompt (bottom, centered) and persistent conversation sidebar (left):
 - `enabled` — Whether AI module is active
-- `url` — OpenAI-compatible endpoint
+- `url` — OpenAI-compatible endpoint with tool calling (e.g. `https://openrouter.ai/api/v1`)
 - `model` — Model identifier
+- `fallback_models` — Optional model chain (same endpoint/key) tried automatically when the primary fails before output (e.g. HTTP 429/5xx); the successful fallback stays active for the rest of that request
+- `api_key` — API key (takes precedence)
+- `api_key_env` — Environment variable with the key (default `OPENROUTER_API_KEY`)
+- `api_key_file` — File with the key on one line (fallback for daemons without env vars; `~/` expands)
 - `system_prompt` — System prompt text
 - `max_messages` — Maximum conversation history
 - `prompt_width` — Initial prompt width (also resizable at runtime)
@@ -300,6 +326,63 @@ AI prompt (bottom, centered) and persistent conversation sidebar (left):
 - `sidebar_height` — Initial history sidebar height (also resizable at runtime)
 - `margin` — Margin used for initial placement
 - Runtime note: prompt/chat can be moved and resized by dragging (geometry is not persisted yet)
+
+#### `[modules.ai.tools]`
+Native tool-calling harness (`crates/beca-agent`): the model can call
+`fs_read`, `fs_list`, `fs_glob`, `fs_grep`, `fs_write`, `fs_edit`, `fs_patch`,
+`shell`, `shell_session`, `web_fetch`, `web_search`, `question`, `memory`,
+`skill`, `subagent`, `beca_launch_app`, `beca_hyprland`, desktop tools
+(`beca_notify`, `beca_clipboard`, `beca_audio`, `beca_media`, `beca_mod`) and MCP
+tools (`mcp_<server>_<tool>`).
+- `enabled` — Master switch for all tools (false = plain chat)
+- `scope` — `home` (default: paths inside `$HOME` allowed, outside requires confirmation) or `all`
+- `deny` — Path patterns always denied (wins over scope/ask)
+- `ask` — Path patterns that always require confirmation
+- `shell_enabled` — Enable the `shell` tool
+- `shell_timeout_secs` — Command timeout in seconds (kills the process)
+- `shell_sessions_enabled` — Enable `shell_session` (background bash sessions, max 4, process group kill, 64 KiB tail buffer; actions `start/status/output/wait/kill/list`)
+- `patch_enabled` — Enable `fs_patch` (multi-file `*** Begin Patch` format with Add/Update/Move/Delete; fully validated before writing)
+- `web_enabled` — **Legado:** enable `web_fetch` e `web_search` (tools Rust). Preferir servidores MCP em `[modules.ai.mcp.servers.<nome>]` (ex.: busca Web, Google Drive), expostos como `mcp_<servidor>_<ferramenta>`. Estas tools Rust serão descontinuadas.
+- `web_search_provider` — `auto` (Firecrawl → Brave → Tavily → SearXNG → DuckDuckGo) or a specific provider name
+- `web_search_api_key` / `web_search_api_key_env` / `web_search_api_key_file` — Provider key resolution
+- `searxng_url` — SearXNG base URL (JSON results)
+- `web_max_results` — Maximum results returned by `web_search`
+
+MCP-first: novas integrações externas (Web Search, Google Drive, etc.) entram por
+`[modules.ai.mcp.servers.<nome>]` → `mcp_<servidor>_<ferramenta>`, sem criar novas
+tools Rust nem novas crates. `trusted=false` por padrão (sempre pede confirmação e
+nunca contorna o `deny` da `ToolPolicy`).
+- `subagent_enabled` — Enable `subagent` (isolated context, depth limit 1, no recursion)
+- `subagent_max_rounds` — Round limit for the subagent loop
+- `question_timeout_secs` — How long `question` waits for an answer
+- `desktop_enabled` — Enable desktop tools (`beca_notify`, `beca_clipboard`, `beca_audio`, `beca_media`, `beca_mod`)
+- `clipboard_read_ask` — Require confirmation for `beca_clipboard` action `read` (default `true`)
+- `disabled_tools` — Tool names disabled individually (any tool, including MCP); hidden from the model and denied at execution. Can be toggled at runtime from the "Ferramentas" panel in the history sidebar (persisted in `config.toml` preserving comments)
+- `max_tool_rounds` — Maximum model→tool→model rounds per prompt
+- `max_calls_per_round` — Maximum tool calls accepted in one model round
+- `max_output_bytes` — Output cap per tool result sent to the model
+- `firecrawl_api_key` — Optional Firecrawl key (legacy alias for the firecrawl provider key)
+- Confirmation policy: in `home` scope, tools touching paths outside `$HOME` (or `sudo`, or `ask` patterns) show a confirmation card in the history sidebar (Permitir/Negar; or type `sim`/`neg` in the prompt). Denied/timed-out calls are not executed and the model receives an error tool result. `deny` always wins; adjust `scope`/`ask`/`deny` to tune.
+- `question`: the model asks a question (optional up to 8 options) via a card in the sidebar; the user clicks an option or types free text in the prompt; timeout/cancel returns an error tool result.
+- Desktop tools use structured command arguments (no shell interpolation) with timeouts: `beca_notify` (`notify-send`), `beca_clipboard` (`read`/`write` via `wl-paste`/`wl-copy`, fallback `xclip`/`xsel`), `beca_audio` (`status`/`set_volume`/`mute`, `wpctl` with `pactl` fallback, target output/input), `beca_media` (`status`/`play`/`pause`/`play-pause`/`next`/`previous`/`stop` via `playerctl`), `beca_mod` (`beca mod -- <module>:<action> [args]`, rejects `ai:*`).
+
+#### `[modules.ai.memory]`
+Persistent assistant memory (`memory` tool with `add`/`search`/`list`/`remove`). Stored as JSON; the most recent entries are injected into the system prompt:
+- `enabled` — Enable memory tool and injection
+- `file` — JSON path (default `$XDG_STATE_HOME/beca/ai/memory.json`)
+- `max_entries` — Maximum stored entries (oldest are evicted)
+- `inject_max` — Maximum recent entries injected into the prompt
+
+#### `[modules.ai.skills]`
+Markdown skills/playbooks (`skill` tool `list`/`load`), catalog injected into the system prompt:
+- `enabled` — Enable skill catalog and tool
+- `dirs` — Directories containing `<name>/SKILL.md` with optional frontmatter `name`/`description` (default `["~/.config/beca/skills"]`)
+
+#### `[modules.ai.mcp]`
+MCP (Model Context Protocol) client over stdio (JSON-RPC 2.0):
+- `enabled` — Enable MCP servers
+- `startup_timeout_secs` — Handshake timeout per server
+- `servers.<name>` — `command`, `args`, `env`, `enabled`, `trusted` (`true` = allow without confirmation; `false` = always confirm), `timeout_secs` (handshake and calls). Servers connect in background and register tools as `mcp_<server>_<tool>`; failing servers are skipped.
 
 #### `[bar.top]` / `[bar.bottom]`
 Bar configuration per position. Supported positions: `top` | `bottom`.
