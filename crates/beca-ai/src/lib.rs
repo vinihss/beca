@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod gateway;
 pub mod runner;
 pub mod server;
 pub mod session;

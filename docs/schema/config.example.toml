@@ -52,28 +52,44 @@ aliases = ["ola mefisto", "olá me fisto", "ola me fisto"]
 followup_timeout_ms = 8000
 
 [modules.ai]
-# AI prompt (bottom, centered) + persistent conversation sidebar (left)
-# Native agent harness (`beca-agent`): streaming + tool calling (fs/web/shell/beca).
+# AI prompt (bottom, centered) + persistent conversation sidebar (left).
+# Motor de IA único: `office-gateway` (WS). Chat e voz usam a mesma sessão.
 enabled = true
-url = "https://openrouter.ai/api/v1"          # OpenAI-compatible endpoint with tool calling
+# Legado: URL OpenAI-compatible, ignorada no runtime (motor local removido).
+url = "https://openrouter.ai/api/v1"
 model = "openrouter/free"
-# Optional model chain (same endpoint/key): tried automatically when the model
-# fails before producing output (HTTP 429/5xx, network errors). Once a fallback
-# succeeds it stays active for the remaining tool rounds of that request.
 fallback_models = []
-# API key resolution: api_key > api_key_env > api_key_file (single line; supports ~/)
+# Legado: chave do provedor local, ignorada no runtime.
 api_key = ""
 api_key_env = "OPENROUTER_API_KEY"
-api_key_file = ""                            # e.g. "~/.config/beca/ai.key"
-system_prompt = "You are Beca's desktop assistant. Use tools to inspect files, run commands and search the web when needed."
+api_key_file = ""
+system_prompt = ""
 max_messages = 40
+
+# --- motor via office-gateway (único motor de IA: chat + voz) ---
+# Endpoint WebSocket (`/ws` anexado se ausente). Default: ws://127.0.0.1:4097/ws
+gateway_url = "ws://127.0.0.1:4097"
+# Token de auth do gateway. Precedência: gateway_token > GATEWAY_AUTH_TOKEN > arquivo.
+gateway_token = ""
+gateway_token_env = "GATEWAY_AUTH_TOKEN"
+gateway_token_file = ""                       # e.g. "~/.config/beca/gateway.key"
+# Agente resolvido na criação da sessão e no `message.send` (ex.: office/office-assistant).
+agent = "office/office-assistant"
+# ModelRef fixado na criação da sessão (vazio = default do backend do gateway).
+model_provider = ""
+model_id = ""
+session_title = "Beca"
+# Prazo dos requests correlacionados ao gateway, segundos (message.send segue o turno).
+request_timeout_secs = 15
+
 prompt_width = 900
 prompt_height = 96
 sidebar_width = 380
 sidebar_height = 700
 margin = 12
-# Prompt/chat are moveable and resizable at runtime (geometry is not persisted yet).
-# Session state: $XDG_STATE_HOME/beca/ai/session.json
+# Prompt/chat são móveis/redimensionáveis em runtime (geometria não persistida ainda).
+# Sessão do gateway: $XDG_STATE_HOME/beca/ai/gateway_session.json (só session_id + title)
+# session.json não é mais gravado pelo motor de IA.
 
 # Tool permissions. Defaults: everything inside $HOME is allowed; outside
 # $HOME (e.g. /etc, /usr) or commands matching `ask` ask for confirmation;

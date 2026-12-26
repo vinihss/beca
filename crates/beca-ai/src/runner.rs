@@ -15,12 +15,13 @@ use beca_core::config::AiModuleConfig;
 use beca_ui::AiMessage as UiMessage;
 use beca_ui::{AiHistoryWindow, AiPromptWindow, AiTool as UiTool};
 
-use crate::agent::{
-    Agent, AgentEvent, LoopLimits, Message as AgentMessage, ToolRegistry, backend_from_config,
-    limits_from_config, registry_from_config, system_prompt_for_input,
+use crate::gateway::client::{GatewayClient, SendOutcome};
+use crate::gateway::proto::{
+    GatewayNotification, ModelRef, PermissionAskedPayload, PermissionReply,
 };
+use crate::gateway::session_store::{GatewaySession, GatewaySessionStore};
+use crate::gateway::translate::{Origin, TurnAction, translate};
 use crate::server::{ControlEvent, VoiceEvent};
-use crate::session::{AiMessage, AiRole, AiSession, AiStorage, MessageOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputOrigin {
@@ -31,13 +32,6 @@ enum InputOrigin {
 impl InputOrigin {
     fn is_voice(self) -> bool {
         matches!(self, Self::Voice)
-    }
-
-    fn message_origin(self) -> MessageOrigin {
-        match self {
-            Self::Text => MessageOrigin::Text,
-            Self::Voice => MessageOrigin::Voice,
-        }
     }
 }
 
@@ -56,11 +50,7 @@ fn send_voice_done(
 }
 
 struct SharedState {
-    session: AiSession,
-    storage: AiStorage,
     config: AiModuleConfig,
-    registry: Arc<ToolRegistry>,
-    limits: LoopLimits,
     max_messages: usize,
     cancel: Arc<AtomicBool>,
     streaming: Arc<AtomicBool>,
@@ -68,15 +58,23 @@ struct SharedState {
     /// ignorados (ex.: após cancelar).
     run_id: u64,
     /// Canal para responder a um pedido de confirmação de ferramenta.
-    confirm_responder: Option<mpsc::Sender<bool>>,
+    confirm_responder: Option<mpsc::Sender<PermissionReply>>,
     confirm_text: String,
     /// Canal e texto de uma pergunta (`question`) aguardando resposta.
     question_responder: Option<mpsc::Sender<Option<String>>>,
     question_text: String,
     question_options: Vec<String>,
     question_free_text: bool,
-    /// Entradas transitórias de ferramentas durante a execução atual.
-    live_tools: Vec<AiMessage>,
+    /// Espelho efêmero do histórico da UI (não é fonte de verdade; a fonte é o gateway).
+    transcript: Vec<UiMessage>,
+    /// Cliente WS do `office-gateway` (conexão reusada entre turnos).
+    gateway_client: Arc<GatewayClient>,
+    /// Canal de eventos assíncronos do gateway (estabelecido em `run()`).
+    events_rx: Arc<Mutex<mpsc::Receiver<GatewayNotification>>>,
+    /// `session_id` da sessão ativa no gateway (carregado do store ou criado).
+    session_id: Option<String>,
+    /// Texto acumulado do turno atual (para `done` e retransmissão).
+    partial: String,
     tx: mpsc::Sender<(u64, StreamEvent)>,
 }
 
@@ -84,38 +82,18 @@ type Shared = Arc<Mutex<SharedState>>;
 
 enum StreamEvent {
     Delta(String),
-    ToolStarted {
-        name: String,
-        arguments: String,
-    },
-    ToolFinished {
-        name: String,
-        output: String,
-        is_error: bool,
-    },
-    ConfirmRequest {
-        name: String,
-        arguments: String,
-        reason: String,
-        responder: mpsc::Sender<bool>,
-    },
-    QuestionRequest {
-        question: String,
-        options: Vec<String>,
-        free_text: bool,
-        responder: mpsc::Sender<Option<String>>,
+    PermissionAsked {
+        asked: PermissionAskedPayload,
+        reply_tx: mpsc::Sender<PermissionReply>,
     },
     Done {
-        messages: Vec<AgentMessage>,
-        partial: String,
+        content: String,
         error: Option<String>,
     },
 }
 
 type PromptWeak = Weak<AiPromptWindow>;
 type HistoryWeak = Weak<AiHistoryWindow>;
-
-const UI_TOOL_PREVIEW_BYTES: usize = 400;
 
 pub fn run(resident: bool) -> Result<()> {
     let cfg = beca_core::config::load().config.modules.ai.clone();
@@ -135,18 +113,24 @@ pub fn run(resident: bool) -> Result<()> {
     prompt.hide()?;
     history.hide()?;
 
-    let storage = AiStorage::new();
-    let session = storage.load_or_new();
+    let store = GatewaySessionStore::new();
+    let saved_session = store.load().ok().flatten();
+    let session_id = saved_session.as_ref().map(|s| s.session_id.clone());
+
+    let request_timeout = Duration::from_secs(cfg.request_timeout_secs);
+    let gateway_client = Arc::new(GatewayClient::new(
+        &cfg.gateway_url,
+        &cfg.resolved_gateway_token(),
+        request_timeout,
+    ));
+    // Estabelece o canal de eventos ANTES de qualquer `connect()`, para que o
+    // reader do gateway capture este sender (veja `client.rs`).
+    let events_rx = Arc::new(Mutex::new(gateway_client.events()));
+
     let (tx, rx) = mpsc::channel::<(u64, StreamEvent)>();
-    let registry = Arc::new(registry_from_config(&cfg));
-    let limits = limits_from_config(&cfg);
     let max_messages = cfg.max_messages;
     let state: Shared = Arc::new(Mutex::new(SharedState {
-        session,
-        storage,
         config: cfg.clone(),
-        registry,
-        limits,
         max_messages,
         cancel: Arc::new(AtomicBool::new(false)),
         streaming: Arc::new(AtomicBool::new(false)),
@@ -157,7 +141,11 @@ pub fn run(resident: bool) -> Result<()> {
         question_text: String::new(),
         question_options: Vec::new(),
         question_free_text: true,
-        live_tools: Vec::new(),
+        transcript: Vec::new(),
+        gateway_client,
+        events_rx,
+        session_id,
+        partial: String::new(),
         tx,
     }));
 
@@ -186,7 +174,17 @@ pub fn run(resident: bool) -> Result<()> {
         let prompt_weak = prompt_weak.clone();
         let history_weak = history_weak.clone();
         history.on_new_session_requested(move || {
-            new_session(&state, &prompt_weak, &history_weak);
+            let state = state.clone();
+            let prompt_weak = prompt_weak.clone();
+            let history_weak = history_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                new_session(
+                    &state,
+                    &prompt_weak,
+                    &history_weak,
+                    &GatewaySessionStore::new(),
+                );
+            });
         });
     }
 
@@ -238,24 +236,8 @@ pub fn run(resident: bool) -> Result<()> {
         let state = state.clone();
         let prompt_weak = prompt_weak.clone();
         let history_weak = history_weak.clone();
-        history.on_tool_toggled(move |name, enabled| {
-            let name = name.to_string();
-            {
-                let mut shared = state.lock().unwrap();
-                let result = shared
-                    .registry
-                    .set_tool_enabled(&name, enabled)
-                    .and_then(|_| beca_core::config::set_ai_tool_enabled(&name, enabled));
-                match result {
-                    Ok(()) => {
-                        shared.config.tools.disabled_tools = shared.registry.disabled_tools();
-                    }
-                    Err(error) => {
-                        eprintln!("[ai] failed to toggle tool {name}: {error}");
-                        let _ = shared.registry.set_tool_enabled(&name, !enabled);
-                    }
-                }
-            }
+        history.on_tool_toggled(move |_name, _enabled| {
+            // Tools MCP pertencem ao gateway/opencode; no beca são só exibição.
             if let (Some(prompt), Some(history)) = (prompt_weak.upgrade(), history_weak.upgrade()) {
                 let shared = state.lock().unwrap();
                 refresh_ui(&prompt, &history, &shared);
@@ -292,7 +274,6 @@ pub fn run(resident: bool) -> Result<()> {
         let streaming_since = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
         let streaming_since_ui = streaming_since.clone();
         while !stop.load(Ordering::Relaxed) {
-            // Verifica watchdog: streaming travado por muito tempo?
             let should_reset = {
                 if let Ok(guard) = streaming_since.lock() {
                     if let Some(instant) = *guard {
@@ -312,16 +293,10 @@ pub fn run(resident: bool) -> Result<()> {
                     if shared.streaming.load(Ordering::Relaxed) {
                         eprintln!("[ai] watchdog: resetting stuck streaming");
                         shared.streaming.store(false, Ordering::Relaxed);
-                        shared.session.end_streaming_assistant();
-                        shared.live_tools.clear();
-                        if let Err(error) = shared.storage.save(&shared.session) {
-                            eprintln!("[ai] save failed: {error:#}");
-                        }
+                        shared.partial.clear();
                     }
                 }
-                if let (Some(prompt), Some(history)) =
-                    (ui_prompt.upgrade(), ui_history.upgrade())
-                {
+                if let (Some(prompt), Some(history)) = (ui_prompt.upgrade(), ui_history.upgrade()) {
                     let shared = ui_state.lock().unwrap();
                     refresh_ui(&prompt, &history, &shared);
                 }
@@ -337,83 +312,38 @@ pub fn run(resident: bool) -> Result<()> {
                         if shared.run_id != run_id {
                             return;
                         }
-                        // Atualiza watchdog enquanto houver atividade.
                         if shared.streaming.load(Ordering::Relaxed) {
                             *streaming_since_for_ui.lock().unwrap() = Some(Instant::now());
                         }
                         match event {
                             StreamEvent::Delta(content) => {
-                                shared.session.update_streaming_assistant(content);
-                            }
-                            StreamEvent::ToolStarted { name, arguments } => {
-                                shared.session.end_streaming_assistant();
-                                let args = truncate_text(&arguments, UI_TOOL_PREVIEW_BYTES);
-                                let mut entry = AiMessage::tool(
-                                    String::new(),
-                                    name,
-                                    format!("({args})"),
-                                    false,
-                                );
-                                entry.streaming = true;
-                                shared.live_tools.push(entry);
-                            }
-                            StreamEvent::ToolFinished {
-                                name,
-                                output,
-                                is_error,
-                            } => {
-                                let preview = truncate_text(&output, UI_TOOL_PREVIEW_BYTES);
-                                if let Some(entry) = shared
-                                    .live_tools
-                                    .iter_mut()
-                                    .rev()
-                                    .find(|entry| entry.tool_name == name && entry.streaming)
+                                shared.partial = content.clone();
+                                if shared
+                                    .transcript
+                                    .last()
+                                    .is_some_and(|m| m.role == "assistant" && m.streaming)
                                 {
-                                    entry.content.push_str(&format!("\n→ {preview}"));
-                                    entry.streaming = false;
-                                    entry.is_error = is_error;
+                                    if let Some(last) = shared.transcript.last_mut() {
+                                        last.content = content.into();
+                                    }
                                 } else {
-                                    let mut entry =
-                                        AiMessage::tool(String::new(), name, preview, is_error);
-                                    entry.streaming = false;
-                                    shared.live_tools.push(entry);
+                                    shared.transcript.push(UiMessage {
+                                        role: "assistant".into(),
+                                        content: content.into(),
+                                        streaming: true,
+                                    });
                                 }
                             }
-                            StreamEvent::ConfirmRequest {
-                                name,
-                                arguments,
-                                reason,
-                                responder,
-                            } => {
-                                let args = truncate_text(&arguments, 160);
+                            StreamEvent::PermissionAsked { asked, reply_tx } => {
+                                let args =
+                                    truncate_text(&asked.prompt.as_deref().unwrap_or(""), 160);
                                 shared.confirm_text = truncate_text(
-                                    &format!(
-                                        "{name}({args})\n{reason}\nUse Permitir/Negar ou digite sim/neg no prompt."
-                                    ),
+                                    &format!("{}\n{}\nPermitir ou negar?", asked.tool, args),
                                     320,
                                 );
-                                shared.confirm_responder = Some(responder);
+                                shared.confirm_responder = Some(reply_tx);
                             }
-                            StreamEvent::QuestionRequest {
-                                question,
-                                options,
-                                free_text,
-                                responder,
-                            } => {
-                                shared.question_text = truncate_text(&question, 360);
-                                shared.question_options = options
-                                    .into_iter()
-                                    .take(8)
-                                    .map(|option| truncate_text(&option, 80))
-                                    .collect();
-                                shared.question_free_text = free_text;
-                                shared.question_responder = Some(responder);
-                            }
-                            StreamEvent::Done {
-                                messages,
-                                partial,
-                                error,
-                            } => {
+                            StreamEvent::Done { content, error } => {
                                 shared.confirm_responder = None;
                                 shared.confirm_text.clear();
                                 shared.question_responder = None;
@@ -421,34 +351,17 @@ pub fn run(resident: bool) -> Result<()> {
                                 shared.question_options.clear();
                                 shared.question_free_text = true;
                                 shared.streaming.store(false, Ordering::Relaxed);
-                                *streaming_since_for_ui.lock().unwrap() = None;
                                 if let Some(error) = error {
                                     eprintln!("[ai] {error}");
                                 }
-                                let max_messages = shared.max_messages;
-                                if !messages.is_empty() {
-                                    shared
-                                        .session
-                                        .replace_from_agent_messages(&messages, max_messages);
+                                if !content.trim().is_empty() {
+                                    shared.transcript.push(UiMessage {
+                                        role: "assistant".into(),
+                                        content: content.into(),
+                                        streaming: false,
+                                    });
                                 }
-                                if !partial.trim().is_empty() {
-                                    let already =
-                                        shared.session.messages.last().is_some_and(|message| {
-                                            message.role == AiRole::Assistant
-                                                && message.content.contains(partial.trim())
-                                        });
-                                    if !already {
-                                        shared.session.push(
-                                            AiMessage::assistant(partial, false),
-                                            max_messages,
-                                        );
-                                    }
-                                }
-                                shared.live_tools.clear();
-                                shared.session.end_streaming_assistant();
-                                if let Err(error) = shared.storage.save(&shared.session) {
-                                    eprintln!("[ai] save failed: {error:#}");
-                                }
+                                shared.partial.clear();
                             }
                         }
                         if let (Some(prompt), Some(history)) =
@@ -473,7 +386,12 @@ pub fn run(resident: bool) -> Result<()> {
                     let prompt_weak = prompt_weak.clone();
                     let history_weak = history_weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
-                        new_session(&state, &prompt_weak, &history_weak);
+                        new_session(
+                            &state,
+                            &prompt_weak,
+                            &history_weak,
+                            &GatewaySessionStore::new(),
+                        );
                     });
                 }
                 Ok(ControlEvent::Cancel) => {
@@ -603,7 +521,8 @@ fn submit_inner(
             return;
         }
     }
-    let (run_id, messages, config, registry, limits, cancel, tx) = {
+    let state_clone = state.clone();
+    let (run_id, client, events_rx, config, cancel, tx) = {
         let mut shared = state.lock().unwrap();
         if shared.streaming.load(Ordering::Relaxed) {
             send_voice_done(
@@ -613,213 +532,182 @@ fn submit_inner(
             );
             return;
         }
-        let max_messages = shared.max_messages;
-        shared.live_tools.clear();
-        shared.session.push(
-            AiMessage::user_with_origin(text, origin.message_origin()),
-            max_messages,
-        );
-        if let Err(error) = shared.storage.save(&shared.session) {
-            eprintln!("[ai] save failed: {error:#}");
-        }
+        shared.transcript.push(UiMessage {
+            role: "user".into(),
+            content: text.clone().into(),
+            streaming: false,
+        });
         shared.cancel.store(false, Ordering::Relaxed);
         shared.streaming.store(true, Ordering::Relaxed);
         shared.run_id += 1;
         let run_id = shared.run_id;
-        let system_prompt = system_prompt_for_input(&shared.config, origin.is_voice());
         (
             run_id,
-            shared.session.api_messages(&system_prompt, max_messages),
+            shared.gateway_client.clone(),
+            shared.events_rx.clone(),
             shared.config.clone(),
-            shared.registry.clone(),
-            shared.limits,
             shared.cancel.clone(),
             shared.tx.clone(),
         )
     };
 
     let is_voice = origin.is_voice();
+    let session_title = config.session_title.clone();
+    let agent = config.agent.clone();
+    let model_provider = config.model_provider.clone();
+    let model_id = config.model_id.clone();
+
     thread::spawn(move || {
-        let backend = backend_from_config(&config);
-        let agent = Agent {
-            backend: &backend,
-            registry: registry.as_ref(),
-            model: config.model.clone(),
-            limits,
-        };
-        let mut messages = messages;
+        let state = state_clone;
         let mut partial = String::new();
-        let voice_blocked = std::cell::RefCell::<Option<String>>::new(None);
-        let mut on_event = |event: AgentEvent| match event {
-            AgentEvent::Delta(delta) => {
-                partial.push_str(&delta);
-                let _ = tx.send((run_id, StreamEvent::Delta(partial.clone())));
-                if let Some(events) = &voice_events
-                    && !cancel.load(Ordering::Relaxed)
-                {
-                    let _ = events.send(VoiceEvent::Delta {
+        let result = (|| -> Result<()> {
+            // Garante conexão com o gateway.
+            client.ensure_connected()?;
+
+            let store = GatewaySessionStore::new();
+            // Garante/retoma a sessão de conversa.
+            let session_id = {
+                // Lê o `session_id` atual (pode ter sido criado por outro turno).
+                let shared = state.lock().unwrap();
+                shared.session_id.clone()
+            };
+            let session_id = match session_id {
+                Some(id) => id,
+                None => {
+                    let model = if !model_provider.is_empty() && !model_id.is_empty() {
+                        Some(ModelRef {
+                            provider_id: model_provider,
+                            model_id,
+                        })
+                    } else {
+                        None
+                    };
+                    let new_id = client.create_session(&session_title, &agent, model)?;
+                    store.save(&GatewaySession {
+                        session_id: new_id.clone(),
+                        title: session_title,
+                    })?;
+                    // Persiste no estado compartilhado para turnos seguintes.
+                    {
+                        let mut shared = state.lock().unwrap();
+                        shared.session_id = Some(new_id.clone());
+                    }
+                    new_id
+                }
+            };
+
+            // Envia a mensagem ao gateway.
+            match client.send_message(&session_id, &agent, &text)? {
+                SendOutcome::Sent => {}
+                SendOutcome::FastReply(reply_text) => {
+                    let _ = tx.send((run_id, StreamEvent::Delta(reply_text.clone())));
+                    let _ = tx.send((
                         run_id,
-                        text: delta.to_string(),
-                    });
+                        StreamEvent::Done {
+                            content: reply_text,
+                            error: None,
+                        },
+                    ));
+                    return Ok(());
                 }
             }
-            AgentEvent::ToolStarted { name, arguments } => {
-                partial.clear();
-                let _ = tx.send((run_id, StreamEvent::ToolStarted { name, arguments }));
+
+            // Loop de eventos do gateway.
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send((
+                        run_id,
+                        StreamEvent::Done {
+                            content: partial.clone(),
+                            error: Some("cancelled".into()),
+                        },
+                    ));
+                    return Ok(());
+                }
+                let notification = match events_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                {
+                    Ok(n) => n,
+                    Err(_) => {
+                        let _ = tx.send((
+                            run_id,
+                            StreamEvent::Done {
+                                content: partial.clone(),
+                                error: Some("gateway connection lost".into()),
+                            },
+                        ));
+                        return Ok(());
+                    }
+                };
+                let action = translate(&notification, run_id, Origin::Chat, &mut partial);
+                match action {
+                    TurnAction::Delta(delta) => {
+                        let _ = tx.send((run_id, StreamEvent::Delta(delta)));
+                    }
+                    TurnAction::Permission {
+                        asked,
+                        reply: Some(PermissionReply::Reject),
+                        voice_notice: _,
+                    } => {
+                        // Falha segura: não aprovamos automaticamente.
+                        let _ = client.respond_permission(
+                            &session_id,
+                            &asked.request_id,
+                            PermissionReply::Reject,
+                        );
+                    }
+                    TurnAction::Permission {
+                        asked, reply: None, ..
+                    } => {
+                        // Chat: aguarda confirmação explícita da UI.
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        let _ = tx.send((
+                            run_id,
+                            StreamEvent::PermissionAsked {
+                                asked: asked.clone(),
+                                reply_tx,
+                            },
+                        ));
+                        let decision = match reply_rx.recv_timeout(Duration::from_secs(120)) {
+                            Ok(r) => r,
+                            Err(_) => PermissionReply::Reject,
+                        };
+                        let _ = client.respond_permission(&session_id, &asked.request_id, decision);
+                    }
+                    TurnAction::Done { content, error } => {
+                        let _ = tx.send((run_id, StreamEvent::Done { content, error }));
+                        return Ok(());
+                    }
+                    TurnAction::None => {}
+                    TurnAction::Permission {
+                        asked: _,
+                        reply: Some(PermissionReply::Once | PermissionReply::Always),
+                        ..
+                    } => {
+                        // A UI define a decisão; não deve chegar aqui com `Some`
+                        // vindo do tradutor para chat (só voz tem `Some(Reject)`).
+                    }
+                }
             }
-            AgentEvent::ToolFinished {
-                name,
-                output,
-                is_error,
-            } => {
+        })();
+
+        match result {
+            Ok(()) => {}
+            Err(error) => {
                 let _ = tx.send((
                     run_id,
-                    StreamEvent::ToolFinished {
-                        name,
-                        output,
-                        is_error,
+                    StreamEvent::Done {
+                        content: partial,
+                        error: Some(error.to_string()),
                     },
                 ));
             }
-            AgentEvent::ToolNeedsConfirmation { .. } => {}
-        };
-        let mut approver = |name: &str, arguments: &str, reason: &str| -> bool {
-            if is_voice {
-                // Voz não tem UI de Permitir/Negar: nunca auto-aprovar `Ask`.
-                let args = truncate_text(arguments, 160);
-                let text =
-                    truncate_text(&format!("{name}({args})\n{reason}\nConfirme no chat."), 320);
-                voice_blocked
-                    .borrow_mut()
-                    .get_or_insert_with(|| "precisa de confirmação no chat".to_string());
-                if let Some(events) = &voice_events {
-                    let _ = events.send(VoiceEvent::Confirm { run_id, text });
-                }
-                return false;
-            }
-            let (responder, response) = mpsc::channel::<bool>();
-            if tx
-                .send((
-                    run_id,
-                    StreamEvent::ConfirmRequest {
-                        name: name.to_string(),
-                        arguments: arguments.to_string(),
-                        reason: reason.to_string(),
-                        responder,
-                    },
-                ))
-                .is_err()
-            {
-                return false;
-            }
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return false;
-                }
-                match response.recv_timeout(Duration::from_millis(100)) {
-                    Ok(answer) => return answer,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-                }
-            }
-        };
-        let result = {
-            let question_timeout =
-                Duration::from_secs(if config.tools.question_timeout_secs == 0 {
-                    120
-                } else {
-                    config.tools.question_timeout_secs.clamp(1, 3600)
-                });
-            let mut asker =
-                |question: &str, options: &[String], free_text: bool| -> Option<String> {
-                    if is_voice {
-                        let text = truncate_text(&format!("{question}\nResponda no chat."), 360);
-                        voice_blocked
-                            .borrow_mut()
-                            .get_or_insert_with(|| "precisa responder no chat".to_string());
-                        if let Some(events) = &voice_events {
-                            let _ = events.send(VoiceEvent::Question { run_id, text });
-                        }
-                        return None;
-                    }
-                    let (responder, response) = mpsc::channel::<Option<String>>();
-                    if tx
-                        .send((
-                            run_id,
-                            StreamEvent::QuestionRequest {
-                                question: question.to_string(),
-                                options: options.to_vec(),
-                                free_text,
-                                responder,
-                            },
-                        ))
-                        .is_err()
-                    {
-                        return None;
-                    }
-                    let started = std::time::Instant::now();
-                    loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            return None;
-                        }
-                        let elapsed = started.elapsed();
-                        if elapsed >= question_timeout {
-                            return None;
-                        }
-                        let step = (question_timeout - elapsed).min(Duration::from_millis(100));
-                        match response.recv_timeout(step) {
-                            Ok(answer) => return answer,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-                        }
-                    }
-                };
-            agent.run_with_callbacks(
-                &mut messages,
-                &cancel,
-                &mut on_event,
-                &mut approver,
-                &mut asker,
-                0,
-            )
-        };
-        let mut error = match result {
-            Ok(_) => None,
-            Err(error) if error == "cancelled" => None,
-            Err(error) => Some(error),
-        };
-        let content = if !partial.trim().is_empty() {
-            partial.clone()
-        } else {
-            messages
-                .iter()
-                .rev()
-                .find(|message| {
-                    matches!(message, AgentMessage::Assistant { .. })
-                        && !message.content().trim().is_empty()
-                })
-                .map(|message| message.content().to_string())
-                .unwrap_or_default()
-        };
-        if error.is_none() && content.trim().is_empty() {
-            error = voice_blocked.borrow().clone();
         }
-        let _ = tx.send((
-            run_id,
-            StreamEvent::Done {
-                messages,
-                partial,
-                error: error.clone(),
-            },
-        ));
-        if let Some(events) = &voice_events
-            && !cancel.load(Ordering::Relaxed)
-        {
-            let _ = events.send(VoiceEvent::Done {
-                run_id,
-                content,
-                error,
-            });
+
+        if is_voice {
+            let _ = streaming_voice_done(&state, &tx, run_id);
         }
     });
 
@@ -827,6 +715,26 @@ fn submit_inner(
         let shared = state.lock().unwrap();
         refresh_ui(&prompt, &history, &shared);
     }
+}
+
+/// Após um turno de voz, envia `Done` no canal `ai.ctl` se ainda não enviado.
+fn streaming_voice_done(
+    state: &Shared,
+    tx: &mpsc::Sender<(u64, StreamEvent)>,
+    run_id: u64,
+) -> Result<()> {
+    let shared = state.lock().unwrap();
+    if shared.streaming.load(Ordering::Relaxed) {
+        drop(shared);
+        let _ = tx.send((
+            run_id,
+            StreamEvent::Done {
+                content: String::new(),
+                error: None,
+            },
+        ));
+    }
+    Ok(())
 }
 
 fn cancel(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak) {
@@ -846,37 +754,32 @@ fn cancel(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak) {
     shared.question_options.clear();
     shared.question_free_text = true;
     shared.streaming.store(false, Ordering::Relaxed);
-    shared.session.end_streaming_assistant();
-    shared.live_tools.clear();
-    if let Err(error) = shared.storage.save(&shared.session) {
-        eprintln!("[ai] save failed: {error:#}");
-    }
+    shared.partial.clear();
     if let (Some(prompt), Some(history)) = (prompt.upgrade(), history.upgrade()) {
         refresh_ui(&prompt, &history, &shared);
     }
 }
 
-fn new_session(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak) {
+fn new_session(
+    state: &Shared,
+    prompt: &PromptWeak,
+    history: &HistoryWeak,
+    store: &GatewaySessionStore,
+) {
     let mut shared = state.lock().unwrap();
     shared.cancel.store(true, Ordering::Relaxed);
     shared.run_id += 1;
-    if !shared.session.messages.is_empty()
-        && let Err(error) = shared.storage.archive(&shared.session)
-    {
-        eprintln!("[ai] archive failed: {error:#}");
-    }
-    shared.session = AiSession::new();
+    shared.transcript.clear();
     shared.confirm_responder = None;
     shared.confirm_text.clear();
     shared.question_responder = None;
     shared.question_text.clear();
     shared.question_options.clear();
     shared.question_free_text = true;
-    shared.live_tools.clear();
+    shared.partial.clear();
+    shared.session_id = None;
     shared.streaming.store(false, Ordering::Relaxed);
-    if let Err(error) = shared.storage.save(&shared.session) {
-        eprintln!("[ai] save failed: {error:#}");
-    }
+    let _ = store.clear();
     if let (Some(prompt), Some(history)) = (prompt.upgrade(), history.upgrade()) {
         prompt.set_busy(false);
         history.set_busy(false);
@@ -885,9 +788,14 @@ fn new_session(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak) {
 }
 
 fn respond_confirm(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak, allow: bool) {
+    let decision = if allow {
+        PermissionReply::Once
+    } else {
+        PermissionReply::Reject
+    };
     let mut shared = state.lock().unwrap();
     if let Some(responder) = shared.confirm_responder.take() {
-        let _ = responder.send(allow);
+        let _ = responder.send(decision);
     }
     shared.confirm_text.clear();
     if let (Some(prompt), Some(history)) = (prompt.upgrade(), history.upgrade()) {
@@ -909,40 +817,16 @@ fn answer_question(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak, a
 }
 
 fn refresh_ui(prompt: &AiPromptWindow, history: &AiHistoryWindow, shared: &SharedState) {
-    let messages: Vec<UiMessage> = shared
-        .session
-        .messages
-        .iter()
-        .chain(shared.live_tools.iter())
-        .filter_map(|message| {
-            let (role, content) = match message.role {
-                AiRole::User => ("user", message.content.clone()),
-                AiRole::Assistant => {
-                    if message.content.trim().is_empty() && !message.streaming {
-                        return None;
-                    }
-                    ("assistant", message.content.clone())
-                }
-                AiRole::Tool => {
-                    let label = if message.content.starts_with('(') {
-                        format!("{}{}", message.tool_name, message.content)
-                    } else if message.tool_name.is_empty() {
-                        message.content.clone()
-                    } else {
-                        format!("{}: {}", message.tool_name, message.content)
-                    };
-                    ("tool", truncate_text(&label, UI_TOOL_PREVIEW_BYTES))
-                }
-            };
-            Some(UiMessage {
-                role: role.into(),
-                content: content.into(),
-                streaming: message.streaming,
-            })
-        })
-        .collect();
+    let messages: Vec<UiMessage> = shared.transcript.iter().cloned().collect();
     history.set_messages(ModelRc::new(VecModel::from(messages)));
-    history.set_session_id(shared.session.id.clone().into());
+    history.set_session_id(
+        shared
+            .session_id
+            .as_deref()
+            .unwrap_or("")
+            .to_string()
+            .into(),
+    );
     history.set_confirming(shared.confirm_responder.is_some());
     history.set_confirm_text(shared.confirm_text.clone().into());
     history.set_asking(shared.question_responder.is_some());
@@ -953,19 +837,7 @@ fn refresh_ui(prompt: &AiPromptWindow, history: &AiHistoryWindow, shared: &Share
         .map(|option| option.as_str().into())
         .collect();
     history.set_question_options(ModelRc::new(VecModel::from(options)));
-    let tools: Vec<UiTool> = shared
-        .registry
-        .all_definitions()
-        .into_iter()
-        .map(|definition| {
-            let enabled = shared.registry.tool_enabled(&definition.name);
-            UiTool {
-                name: definition.name.into(),
-                description: truncate_text(&definition.description, 120).into(),
-                enabled,
-            }
-        })
-        .collect();
+    let tools: Vec<UiTool> = Vec::new(); // tools MCP pertencem ao gateway/opencode
     history.set_tools(ModelRc::new(VecModel::from(tools)));
     let busy = shared.streaming.load(Ordering::Relaxed);
     prompt.set_busy(busy);

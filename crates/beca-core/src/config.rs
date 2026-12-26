@@ -426,10 +426,10 @@ impl Default for VoiceWakeConfig {
 #[serde(default)]
 pub struct AiModuleConfig {
     pub enabled: bool,
+    /// Legado: o motor de IA passa a ser o `office-gateway` (ignorado no runtime).
     pub url: String,
     pub model: String,
-    /// Modelos tentados automaticamente (mesmo endpoint/chave) se o modelo
-    /// principal falhar antes de produzir saída (ex.: HTTP 429/5xx/rede).
+    /// Legado: fallback de modelo agora é criar nova sessão no gateway.
     pub fallback_models: Vec<String>,
     pub system_prompt: String,
     pub max_messages: usize,
@@ -444,6 +444,24 @@ pub struct AiModuleConfig {
     pub memory: AiMemoryConfig,
     pub skills: AiSkillsConfig,
     pub mcp: AiMcpConfig,
+    /// Endpoint WebSocket do `office-gateway` (`/ws` anexado se ausente).
+    pub gateway_url: String,
+    /// Token do gateway (vazio usa `gateway_token_env` / `gateway_token_file`).
+    pub gateway_token: String,
+    /// Variável de ambiente com o token do gateway.
+    pub gateway_token_env: String,
+    /// Arquivo com o token do gateway (uma linha; `~/` expandido).
+    pub gateway_token_file: String,
+    /// Agente resolvido na criação da sessão e no `message.send`.
+    pub agent: String,
+    /// Provedor do `ModelRef` fixado na criação da sessão (vazio = default do backend).
+    pub model_provider: String,
+    /// Modelo do `ModelRef` fixado na criação da sessão (vazio = default do backend).
+    pub model_id: String,
+    /// Título usado em `session.create`.
+    pub session_title: String,
+    /// Prazo dos requests correlacionados ao gateway (segundos).
+    pub request_timeout_secs: u64,
     pub prompt_width: u32,
     pub prompt_height: u32,
     pub sidebar_width: u32,
@@ -625,39 +643,57 @@ impl Default for McpServerConfig {
     }
 }
 
+/// Segredo configurável: valor explícito > variável de ambiente > arquivo
+/// (`~/` expandido para `$HOME`). Nunca logar o resultado.
+fn resolve_secret(explicit: &str, env_name: &str, file: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return explicit.trim().to_string();
+    }
+    if !env_name.trim().is_empty()
+        && let Ok(value) = std::env::var(env_name.trim())
+        && !value.trim().is_empty()
+    {
+        return value.trim().to_string();
+    }
+    if !file.trim().is_empty() {
+        let raw = file.trim();
+        let path = if let Some(rest) = raw.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map(|home| home.join(rest))
+        } else {
+            Some(std::path::PathBuf::from(raw))
+        };
+        if let Some(path) = path
+            && let Ok(value) = std::fs::read_to_string(path)
+        {
+            return value.trim().to_string();
+        }
+    }
+    String::new()
+}
+
 impl AiModuleConfig {
     /// Chave efetiva: `api_key` explícita, senão a variável de `api_key_env`,
     /// senão o conteúdo de `api_key_file`.
     pub fn resolved_api_key(&self) -> String {
-        if !self.api_key.trim().is_empty() {
-            return self.api_key.trim().to_string();
-        }
         let name = if self.api_key_env.trim().is_empty() {
             "BECA_AI_API_KEY"
         } else {
             self.api_key_env.trim()
         };
-        if let Ok(value) = std::env::var(name)
-            && !value.trim().is_empty()
-        {
-            return value.trim().to_string();
-        }
-        if !self.api_key_file.trim().is_empty() {
-            let raw = self.api_key_file.trim();
-            let path = if let Some(rest) = raw.strip_prefix("~/") {
-                std::env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .map(|home| home.join(rest))
-            } else {
-                Some(std::path::PathBuf::from(raw))
-            };
-            if let Some(path) = path
-                && let Ok(value) = std::fs::read_to_string(path)
-            {
-                return value.trim().to_string();
-            }
-        }
-        String::new()
+        resolve_secret(&self.api_key, name, &self.api_key_file)
+    }
+
+    /// Token efetivo do gateway: `gateway_token` > `gateway_token_env` >
+    /// `gateway_token_file`.
+    pub fn resolved_gateway_token(&self) -> String {
+        let name = if self.gateway_token_env.trim().is_empty() {
+            "GATEWAY_AUTH_TOKEN"
+        } else {
+            self.gateway_token_env.trim()
+        };
+        resolve_secret(&self.gateway_token, name, &self.gateway_token_file)
     }
 }
 
@@ -677,6 +713,15 @@ impl Default for AiModuleConfig {
             memory: AiMemoryConfig::default(),
             skills: AiSkillsConfig::default(),
             mcp: AiMcpConfig::default(),
+            gateway_url: "ws://127.0.0.1:4097".into(),
+            gateway_token: String::new(),
+            gateway_token_env: "GATEWAY_AUTH_TOKEN".into(),
+            gateway_token_file: String::new(),
+            agent: "office/office-assistant".into(),
+            model_provider: String::new(),
+            model_id: String::new(),
+            session_title: "Beca".into(),
+            request_timeout_secs: 15,
             prompt_width: 900,
             prompt_height: 96,
             sidebar_width: 380,
@@ -1153,6 +1198,85 @@ disabled_tools = ["shell", "web_fetch"]
             cfg.modules.ai.tools.disabled_tools,
             vec!["shell".to_string(), "web_fetch".to_string()]
         );
+    }
+
+    #[test]
+    fn gateway_config_defaults_and_legacy_compat() {
+        let ai = AiModuleConfig::default();
+        assert_eq!(ai.gateway_url, "ws://127.0.0.1:4097");
+        assert_eq!(ai.gateway_token_env, "GATEWAY_AUTH_TOKEN");
+        assert_eq!(ai.agent, "office/office-assistant");
+        assert_eq!(ai.session_title, "Beca");
+        assert_eq!(ai.request_timeout_secs, 15);
+        assert!(ai.model_provider.is_empty());
+        assert!(ai.model_id.is_empty());
+
+        // Configs antigas continuam desserializando sem erro.
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.ai]
+url = "http://127.0.0.1:8787"
+model = "openrouter/free"
+api_key_env = "OPENROUTER_API_KEY"
+fallback_models = ["outro/modelo"]
+"#,
+        )
+        .expect("legacy [modules.ai] should still parse");
+        assert_eq!(cfg.modules.ai.url, "http://127.0.0.1:8787");
+        assert_eq!(cfg.modules.ai.fallback_models, vec!["outro/modelo"]);
+        assert_eq!(cfg.modules.ai.gateway_url, "ws://127.0.0.1:4097");
+    }
+
+    #[test]
+    fn gateway_config_overrides() {
+        let cfg: Config = toml::from_str(
+            r#"
+[modules.ai]
+gateway_url = "ws://10.0.0.2:4097"
+gateway_token_env = "BECA_TEST_GATEWAY_TOKEN"
+agent = "office/outro"
+model_provider = "openrouter"
+model_id = "anthropic/claude"
+session_title = "Beca Teste"
+request_timeout_secs = 25
+"#,
+        )
+        .expect("gateway config should parse");
+        let ai = cfg.modules.ai;
+        assert_eq!(ai.gateway_url, "ws://10.0.0.2:4097");
+        assert_eq!(ai.gateway_token_env, "BECA_TEST_GATEWAY_TOKEN");
+        assert_eq!(ai.agent, "office/outro");
+        assert_eq!(ai.model_provider, "openrouter");
+        assert_eq!(ai.model_id, "anthropic/claude");
+        assert_eq!(ai.session_title, "Beca Teste");
+        assert_eq!(ai.request_timeout_secs, 25);
+    }
+
+    #[test]
+    fn resolved_gateway_token_precedence_and_file() {
+        let dir = std::env::temp_dir().join(format!("beca-gateway-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("gateway.key");
+        std::fs::write(&file, "token-do-arquivo\n").unwrap();
+        let env_name = "BECA_TEST_GATEWAY_TOKEN_PRECEDENCE";
+
+        let cfg = AiModuleConfig {
+            gateway_token_env: env_name.into(),
+            gateway_token_file: file.to_string_lossy().into_owned(),
+            ..AiModuleConfig::default()
+        };
+        assert_eq!(cfg.resolved_gateway_token(), "token-do-arquivo");
+
+        unsafe { std::env::set_var(env_name, "token-do-env") };
+        assert_eq!(cfg.resolved_gateway_token(), "token-do-env");
+
+        let cfg_explicit = AiModuleConfig {
+            gateway_token: " token-explicito ".into(),
+            ..cfg.clone()
+        };
+        assert_eq!(cfg_explicit.resolved_gateway_token(), "token-explicito");
+        unsafe { std::env::remove_var(env_name) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

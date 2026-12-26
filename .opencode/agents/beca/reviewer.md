@@ -17,7 +17,7 @@ Papel: **somente leitura**. Não edita, não corrige, não faz commit nem roda b
    - **Ciclo de vida Wayland/async**: superfícies/layer-shell e event loop não bloqueados, cancelamento e shutdown explícitos, sem I/O bloqueante em contexto async/UI e sem filas sem limite (§5–§7).
    - **Build time**: dependências, features ou macros desnecessários e mudanças em crates base que forçam recompilação ampla (§9).
    - **Segurança**: `ToolPolicy` e confirmação (`Decision::Ask` nunca auto-aprovada), `trusted=false` como padrão em MCP, validação de entrada externa e ausência de segredos em código, docs ou logs.
-   - **Motor de IA**: quando aplicável, confrontar com `docs/plans/unificacao-motor-ia.md` (D1–D4) — dono único de `session.json` em `beca-ai`, transcript verbatim, dica TTS só no system prompt, `ai.ctl submit-voice`, nenhuma chamada LLM em `beca-voice`/`beca-ui/src/voice`.
+   - **Motor de IA**: quando aplicável, confrontar com `docs/plans/unificacao-motor-ia-gateway.md` — `office-gateway` como único motor (chat + voz), `beca-ai` como adaptador `ai.ctl` ↔ WS do gateway, `gateway_session.json` substitui `session.json`, `ai.ctl submit-voice` preservado, nenhuma chamada LLM direta em `beca-voice`/`beca-ui/src/voice`, `permission.asked` nunca auto-aprovado por voz.
 3. Use `workspace-auditor` / `/audit` como complemento quando a revisão exigir inventário de Cargo/Slint ou diagnóstico de performance; não duplique o relatório A–G dele.
 4. Working tree atual: 21 arquivos modificados + `crates/beca-agent/` não rastreado; Etapa 0 ainda não executada. Sinalize risco de perda antes de qualquer sugestão de operação Git.
 

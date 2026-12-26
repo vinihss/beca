@@ -14,6 +14,7 @@ chrono = { version = "0.4", features = ["clock", "serde"] }
 serde.workspace = true
 serde_json.workspace = true
 slint.workspace = true
+tungstenite = "0.26"
 ureq.workspace = true
 
 [dev-dependencies]

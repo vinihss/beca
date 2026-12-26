@@ -2,7 +2,8 @@
 //!
 //! A voz não chama LLM diretamente: envia o transcript ao residente, recebe
 //! deltas em linhas JSON e sintetiza TTS em streaming a partir desses deltas.
-//! O histórico (`session.json`), memória, skills e MCP pertencem ao residente.
+//! O histórico da conversa é um espelho efêmero do gateway (não grava
+//! `session.json` local); o `session_id` da conversa fica em `gateway_session.json`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

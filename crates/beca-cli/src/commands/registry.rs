@@ -37,8 +37,8 @@ pub fn module_info(name: &str) -> Option<String> {
                serve               Run AI resident server\n\
                stop|quit           Stop AI resident\n\
              shortcut: SUPER+A (Hyprland bind -> `beca mod ai:toggle`)\n\
-             state: $XDG_STATE_HOME/beca/ai/session.json\n\
-             note: prompt/chat can be moved and resized at runtime (geometry not persisted yet)"
+              state: $XDG_STATE_HOME/beca/ai/gateway_session.json (gateway session_id)\n\
+              note: conversation history is an ephemeral gateway mirror; prompt/chat can be moved and resized at runtime (geometry not persisted yet)"
                 .to_string(),
         ),
         "alert" => Some(
