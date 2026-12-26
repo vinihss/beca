@@ -60,6 +60,10 @@ struct SharedState {
     /// Canal para responder a um pedido de confirmação de ferramenta.
     confirm_responder: Option<mpsc::Sender<PermissionReply>>,
     confirm_text: String,
+    /// Sessão e request da permissão pendente (para responder Reject ao
+    /// gateway em caso de cancelamento antes da UI decidir).
+    pending_permission_session_id: Option<String>,
+    pending_permission_request_id: Option<String>,
     /// Canal e texto de uma pergunta (`question`) aguardando resposta.
     question_responder: Option<mpsc::Sender<Option<String>>>,
     question_text: String,
@@ -137,6 +141,8 @@ pub fn run(resident: bool) -> Result<()> {
         run_id: 0,
         confirm_responder: None,
         confirm_text: String::new(),
+        pending_permission_session_id: None,
+        pending_permission_request_id: None,
         question_responder: None,
         question_text: String::new(),
         question_options: Vec::new(),
@@ -342,6 +348,10 @@ pub fn run(resident: bool) -> Result<()> {
                                     320,
                                 );
                                 shared.confirm_responder = Some(reply_tx);
+                                shared.pending_permission_session_id =
+                                    Some(shared.session_id.clone().unwrap_or_default());
+                                shared.pending_permission_request_id =
+                                    Some(asked.request_id.clone());
                             }
                             StreamEvent::Done { content, error } => {
                                 shared.confirm_responder = None;
@@ -559,6 +569,7 @@ fn submit_inner(
 
     thread::spawn(move || {
         let state = state_clone;
+        let voice_events = voice_events.clone();
         let mut partial = String::new();
         let result = (|| -> Result<()> {
             // Garante conexão com o gateway.
@@ -649,7 +660,7 @@ fn submit_inner(
                     TurnAction::Permission {
                         asked,
                         reply: Some(PermissionReply::Reject),
-                        voice_notice: _,
+                        voice_notice,
                     } => {
                         // Falha segura: não aprovamos automaticamente.
                         let _ = client.respond_permission(
@@ -657,6 +668,11 @@ fn submit_inner(
                             &asked.request_id,
                             PermissionReply::Reject,
                         );
+                        if let Some(event) = voice_notice
+                            && let Some(events) = voice_events.as_ref()
+                        {
+                            let _ = events.send(event);
+                        }
                     }
                     TurnAction::Permission {
                         asked, reply: None, ..
@@ -755,7 +771,17 @@ fn cancel(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak) {
     shared.question_free_text = true;
     shared.streaming.store(false, Ordering::Relaxed);
     shared.partial.clear();
+    // Responder Reject ao gateway para permissão pendente, se houver,
+    // para não deixar o turno esperando confirmação.
+    let client = shared.gateway_client.clone();
+    let session_id = shared.pending_permission_session_id.take();
+    let request_id = shared.pending_permission_request_id.take();
+    drop(shared);
+    if let (Some(session_id), Some(request_id)) = (session_id, request_id) {
+        let _ = client.respond_permission(&session_id, &request_id, PermissionReply::Reject);
+    }
     if let (Some(prompt), Some(history)) = (prompt.upgrade(), history.upgrade()) {
+        let shared = state.lock().unwrap();
         refresh_ui(&prompt, &history, &shared);
     }
 }
@@ -798,6 +824,8 @@ fn respond_confirm(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak, a
         let _ = responder.send(decision);
     }
     shared.confirm_text.clear();
+    shared.pending_permission_session_id = None;
+    shared.pending_permission_request_id = None;
     if let (Some(prompt), Some(history)) = (prompt.upgrade(), history.upgrade()) {
         refresh_ui(&prompt, &history, &shared);
     }
