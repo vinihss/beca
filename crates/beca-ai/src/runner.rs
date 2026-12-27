@@ -49,6 +49,78 @@ fn send_voice_done(
     }
 }
 
+/// O gateway/opencode pode perder sessões (reinício ou reconciliação do backend)
+/// enquanto o `gateway_session.json` local ainda aponta para o ID antigo.
+fn is_session_not_found(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("sessionnotfounderror")
+        || lower.contains("session not found")
+        || lower.contains("unknown session")
+        || (lower.contains("post_failed") && lower.contains("404"))
+}
+
+fn create_and_store_session(
+    client: &GatewayClient,
+    state: &Shared,
+    store: &GatewaySessionStore,
+    title: &str,
+    agent: &str,
+    model: Option<ModelRef>,
+) -> Result<String> {
+    let new_id = client.create_session(title, agent, model)?;
+    store.save(&GatewaySession {
+        session_id: new_id.clone(),
+        title: title.to_string(),
+    })?;
+    state.lock().unwrap().session_id = Some(new_id.clone());
+    Ok(new_id)
+}
+
+/// Valida a sessão retomada do store contra a tabela do gateway; se ela não
+/// existir mais, cria uma nova antes de enviar a mensagem.
+fn ensure_gateway_session(
+    client: &GatewayClient,
+    state: &Shared,
+    store: &GatewaySessionStore,
+    title: &str,
+    agent: &str,
+    model: Option<ModelRef>,
+) -> Result<String> {
+    let existing = state.lock().unwrap().session_id.clone();
+    if let Some(id) = existing {
+        match client.list_sessions() {
+            Ok(sessions) if sessions.iter().any(|s| s.id == id) => return Ok(id),
+            Ok(_) => eprintln!("[ai] sessão {} ausente no gateway; criando nova", id),
+            Err(_) => return Ok(id), // retry em `send_message` cobre falhas transitórias
+        }
+    }
+    create_and_store_session(client, state, store, title, agent, model)
+}
+
+/// Envia a mensagem e, se a sessão tiver sumido entre a validação e o envio,
+/// recria a sessão e retenta uma vez.
+fn send_with_session_recovery(
+    client: &GatewayClient,
+    session_id: &str,
+    state: &Shared,
+    store: &GatewaySessionStore,
+    title: &str,
+    agent: &str,
+    model: Option<ModelRef>,
+    text: &str,
+) -> Result<(String, SendOutcome)> {
+    match client.send_message(session_id, agent, text) {
+        Ok(outcome) => Ok((session_id.to_string(), outcome)),
+        Err(error) if is_session_not_found(&error.to_string()) => {
+            eprintln!("[ai] sessão inválida no envio; recriando: {error}");
+            let new_id = create_and_store_session(client, state, store, title, agent, model)?;
+            let outcome = client.send_message(&new_id, agent, text)?;
+            Ok((new_id, outcome))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 struct SharedState {
     config: AiModuleConfig,
     max_messages: usize,
@@ -580,82 +652,82 @@ fn submit_inner(
         let state = state_clone;
         let voice_events = voice_events.clone();
         let mut partial = String::new();
+        // Todo encerramento de turno (sucesso, erro, cancel ou timeout) deve
+        // notificar tanto a UI quanto a conexão `ai.ctl` (`voice_events`), para
+        // que o chamador nunca fique esperando um `done` que não chega.
+        let finish = |content: String, error: Option<String>| {
+            let _ = tx.send((
+                run_id,
+                StreamEvent::Done {
+                    content: content.clone(),
+                    error: error.clone(),
+                },
+            ));
+            if let Some(events) = voice_events.as_ref() {
+                let _ = events.send(VoiceEvent::Done {
+                    run_id,
+                    content,
+                    error,
+                });
+            }
+        };
         let result = (|| -> Result<()> {
             client.ensure_connected()?;
 
             let store = GatewaySessionStore::new();
-            // Garante/retoma a sessão de conversa.
-            let session_id = {
-                // Lê o `session_id` atual (pode ter sido criado por outro turno).
-                let shared = state.lock().unwrap();
-                shared.session_id.clone()
+            let model = if !model_provider.is_empty() && !model_id.is_empty() {
+                Some(ModelRef {
+                    provider_id: model_provider,
+                    model_id,
+                })
+            } else {
+                None
             };
-            let session_id = match session_id {
-                Some(id) => id,
-                None => {
-                    let model = if !model_provider.is_empty() && !model_id.is_empty() {
-                        Some(ModelRef {
-                            provider_id: model_provider,
-                            model_id,
-                        })
-                    } else {
-                        None
-                    };
-                    let new_id = client.create_session(&session_title, &agent, model)?;
-                    store.save(&GatewaySession {
-                        session_id: new_id.clone(),
-                        title: session_title,
-                    })?;
-                    // Persiste no estado compartilhado para turnos seguintes.
-                    {
-                        let mut shared = state.lock().unwrap();
-                        shared.session_id = Some(new_id.clone());
-                    }
-                    new_id
-                }
-            };
-            // Envia a mensagem ao gateway.
-            match client.send_message(&session_id, &agent, &text)? {
+            // Valida/retoma a sessão de conversa e envia a mensagem, recriando
+            // a sessão se o gateway tiver descartado o ID salvo localmente.
+            let session_id = ensure_gateway_session(
+                &client,
+                &state,
+                &store,
+                &session_title,
+                &agent,
+                model.clone(),
+            )?;
+            let (session_id, outcome) = send_with_session_recovery(
+                &client,
+                &session_id,
+                &state,
+                &store,
+                &session_title,
+                &agent,
+                model,
+                &text,
+            )?;
+            match outcome {
                 SendOutcome::Sent => {}
                 SendOutcome::FastReply(reply_text) => {
                     let _ = tx.send((run_id, StreamEvent::Delta(reply_text.clone())));
-                    let _ = tx.send((
-                        run_id,
-                        StreamEvent::Done {
-                            content: reply_text,
-                            error: None,
-                        },
-                    ));
+                    finish(reply_text, None);
                     return Ok(());
                 }
             }
 
-            // Loop de eventos do gateway.
+            // Loop de eventos do gateway. Turnos com ferramentas longas podem
+            // ficar sem eventos por mais de 30s; o timeout também cobre a
+            // perda silenciosa da conexão.
             loop {
                 if cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send((
-                        run_id,
-                        StreamEvent::Done {
-                            content: partial.clone(),
-                            error: Some("cancelled".into()),
-                        },
-                    ));
+                    finish(partial.clone(), Some("cancelled".into()));
                     return Ok(());
                 }
                 let notification = match events_rx
                     .lock()
                     .unwrap()
-                    .recv_timeout(Duration::from_secs(30))
+                    .recv_timeout(Duration::from_secs(180))
                 {
                     Ok(n) => n,
                     Err(_) => {
-                        let _ = tx.send((
-                            run_id,
-                            StreamEvent::Done {
-                                content: partial.clone(),
-                                error: Some("gateway connection lost".into()),
-                            },
-                        ));
+                        finish(partial.clone(), Some("gateway connection lost".into()));
                         return Ok(());
                     }
                 };
@@ -711,20 +783,7 @@ fn submit_inner(
                         let _ = client.respond_permission(&session_id, &asked.request_id, decision);
                     }
                     TurnAction::Done { content, error } => {
-                        let _ = tx.send((
-                            run_id,
-                            StreamEvent::Done {
-                                content: content.clone(),
-                                error: error.clone(),
-                            },
-                        ));
-                        if let Some(events) = voice_events.as_ref() {
-                            let _ = events.send(VoiceEvent::Done {
-                                run_id,
-                                content,
-                                error,
-                            });
-                        }
+                        finish(content, error);
                         return Ok(());
                     }
                     TurnAction::None => {}
@@ -742,15 +801,7 @@ fn submit_inner(
 
         match result {
             Ok(()) => {}
-            Err(error) => {
-                let _ = tx.send((
-                    run_id,
-                    StreamEvent::Done {
-                        content: partial,
-                        error: Some(error.to_string()),
-                    },
-                ));
-            }
+            Err(error) => finish(partial, Some(error.to_string())),
         }
 
         if is_voice {
@@ -950,4 +1001,20 @@ fn focused_monitor() -> Option<FocusedMonitor> {
         width,
         height,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_session_not_found;
+
+    #[test]
+    fn detects_missing_session_errors() {
+        assert!(is_session_not_found(
+            "gateway error POST_FAILED: post message failed: 404 {\"_tag\":\"SessionNotFoundError\",\"sessionID\":\"ses_x\"}"
+        ));
+        assert!(is_session_not_found("session not found: ses_x"));
+        assert!(is_session_not_found("unknown session"));
+        assert!(!is_session_not_found("gateway connection lost"));
+        assert!(!is_session_not_found("permission denied"));
+    }
 }
