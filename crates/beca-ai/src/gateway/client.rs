@@ -1,12 +1,9 @@
 //! Cliente WebSocket síncrono do `office-gateway`.
 //!
-//! Uma única thread possui o `WebSocket` e faz o multiplexamento:
-//! - escreve frames enfileirados por `request()` antes de cada leitura;
-//! - entrega respostas correlacionadas por `id` aos slots pendentes;
-//! - publica eventos assíncronos num canal limitado.
-//!
-//! Isso garante que o reader **nunca** bloqueie em round-trips de permissão
-//! (ver ADR-020 `gateway-ws-read-dispatch-split` no repo `office-agent`).
+//! Modelo de execução inspirado no cliente Go do telegram-bot:
+//! uma única thread de I/O faz o multiplexamento de leitura e escrita,
+//! correlacionando respostas por `id`. Isso evita deadlock entre reader e
+//! writer que ocorriam com threads separadas.
 
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -23,13 +20,13 @@ use tungstenite::{Message, WebSocket, client};
 use crate::gateway::proto::*;
 
 const EVENT_QUEUE_CAPACITY: usize = 256;
-const READ_POLL_MS: u64 = 50;
 
+/// Estado compartilhado entre o cliente e a thread de I/O.
 #[derive(Default)]
 struct ConnectionState {
-    /// Respostas recebidas do gateway, indexadas pelo `id` da request.
+    /// Respostas recebidas, indexadas pelo `id` da request.
     responses: HashMap<String, Envelope>,
-    /// Requests em voo aguardando resposta.
+    /// Requests em voo (aguardando resposta).
     pending: HashMap<String, ()>,
     next_id: u64,
     client_id: Option<String>,
@@ -42,30 +39,31 @@ struct Inner {
     conn_stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
-/// Cliente de uma conexão WS autenticada com o gateway.
-pub struct GatewayClient {
-    url: String,
-    token: String,
-    request_timeout: Duration,
-    connect_timeout: Duration,
-    reconnect_base: Duration,
-    reconnect_max: Duration,
-    events_tx: Mutex<mpsc::SyncSender<GatewayNotification>>,
-    inner: Arc<Inner>,
-    shutdown: Arc<AtomicBool>,
-    io_thread: Mutex<Option<JoinHandle<()>>>,
-}
-
-/// Resultado de `message.send`: aceito (turno em curso) ou fast reply.
+/// Resultado de `message.send`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcome {
     Sent,
     FastReply(String),
 }
 
+/// Cliente WebSocket síncrono do `office-gateway`.
+pub struct GatewayClient {
+    url: String,
+    token: String,
+    request_timeout: Duration,
+    message_timeout: Duration,
+    connect_timeout: Duration,
+    reconnect_base: Duration,
+    reconnect_max: Duration,
+    model: Option<ModelRef>,
+    events_tx: Mutex<mpsc::SyncSender<GatewayNotification>>,
+    inner: Arc<Inner>,
+    shutdown: Arc<AtomicBool>,
+    io_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
 impl GatewayClient {
-    /// Normaliza a URL (anexa `/ws` quando não há path) e configura timeouts.
-    pub fn new(url: &str, token: &str, request_timeout: Duration) -> Self {
+    pub fn new(url: &str, token: &str, request_timeout: Duration, model: Option<ModelRef>) -> Self {
         let trimmed = url.trim().trim_end_matches('/');
         let without_scheme = trimmed
             .rsplit_once("://")
@@ -81,9 +79,11 @@ impl GatewayClient {
             url,
             token: token.to_string(),
             request_timeout,
+            message_timeout: Duration::from_secs(300),
             connect_timeout: Duration::from_secs(5),
             reconnect_base: Duration::from_secs(1),
             reconnect_max: Duration::from_secs(30),
+            model,
             events_tx: Mutex::new(events_tx),
             inner: Arc::new(Inner::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -91,14 +91,12 @@ impl GatewayClient {
         }
     }
 
-    /// Ajusta backoff de reconexão (padrão 1 s → 30 s).
     pub fn with_reconnect_backoff(mut self, base: Duration, max: Duration) -> Self {
         self.reconnect_base = base;
         self.reconnect_max = max;
         self
     }
 
-    /// Canal limitado de eventos assíncronos do gateway. Chamar antes de `connect()`.
     pub fn events(&self) -> mpsc::Receiver<GatewayNotification> {
         let (tx, rx) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
         *self.events_tx.lock().unwrap() = tx;
@@ -113,7 +111,6 @@ impl GatewayClient {
         self.inner.state.lock().unwrap().client_id.clone()
     }
 
-    /// Abre socket, autentica (`auth` → `auth.ok`) e inicia a thread de I/O.
     pub fn connect(&self) -> Result<String> {
         self.disconnect();
         self.shutdown.store(false, Ordering::Relaxed);
@@ -168,7 +165,6 @@ impl GatewayClient {
         self.connect().map(|_| ())
     }
 
-    /// Reconecta com backoff exponencial (1 s → 30 s + jitter) até `stop`.
     pub fn reconnect_loop(&self, stop: &Arc<AtomicBool>) -> Result<()> {
         let mut backoff = self.reconnect_base;
         while !stop.load(Ordering::Relaxed) {
@@ -223,8 +219,6 @@ impl GatewayClient {
     }
 
     pub fn destroy_session(&self, session_id: &str) -> Result<()> {
-        // O gateway não tem resposta dedicada: erros chegam como `error` ou
-        // `session.error` e são tratados em `request`.
         self.request(
             TYPE_SESSION_DESTROY,
             SessionDestroyPayload {
@@ -240,7 +234,7 @@ impl GatewayClient {
             MessageSendPayload {
                 session_id: session_id.to_string(),
                 agent: agent.to_string(),
-                model: None,
+                model: self.model.clone(),
                 parts: vec![MessagePart {
                     kind: "text".into(),
                     text: text.to_string(),
@@ -283,10 +277,6 @@ impl GatewayClient {
         Ok(())
     }
 
-    /// Encerra a conexão. Não faz `join()` bloqueante na thread de I/O porque
-    /// o `WebSocket::read()` síncrono do tungstenite pode permanecer bloqueado
-    /// além do `read_timeout` do socket subjacente; a thread encerra sozinha ao
-    /// detectar `conn_stop` ou `out_tx = None` no próximo ciclo de leitura.
     pub fn disconnect(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
         {
@@ -316,7 +306,7 @@ impl GatewayClient {
         {
             match TcpStream::connect_timeout(&addr, self.connect_timeout) {
                 Ok(stream) => {
-                    stream.set_read_timeout(Some(Duration::from_millis(READ_POLL_MS)))?;
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
                     let (socket, _) = client(request, stream)
                         .map_err(|e| anyhow::anyhow!("gateway ws handshake failed: {e}"))?;
                     return Ok(socket);
@@ -373,8 +363,13 @@ impl GatewayClient {
             bail!("gateway io thread is gone during {kind}");
         }
         let start = Instant::now();
+        let effective_timeout = if kind == TYPE_MESSAGE_SEND {
+            self.message_timeout
+        } else {
+            self.request_timeout
+        };
         loop {
-            if start.elapsed() >= self.request_timeout {
+            if start.elapsed() >= effective_timeout {
                 cleanup();
                 bail!("gateway request {kind} timed out");
             }
@@ -430,21 +425,20 @@ fn io_loop(
         if conn_stop.load(Ordering::Relaxed) {
             break;
         }
-        // Envia frames pendentes antes de tentar ler (nunca bloqueia na escrita).
+        // Envia frames pendentes antes de ler.
         while let Ok(text) = out_rx.try_recv() {
             if ws.send(Message::Text(text.into())).is_err() {
                 break;
             }
         }
-        // Verifica parada antes de tentar ler, para nunca bloquear em
-        // `ws.read()` quando a conexão está sendo encerrada.
         if conn_stop.load(Ordering::Relaxed) {
             break;
         }
-        // Modo não-bloqueante: `ws.read()` retorna imediatamente com
-        // `WouldBlock`/`TimedOut` quando não há dados, permitindo verificar
-        // `conn_stop` entre leituras sem travar a thread.
-        let _ = ws.get_mut().set_read_timeout(None);
+        // Leitura não-bloqueante com timeout curto para permitir verificar
+        // conn_stop entre leituras.
+        let _ = ws
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(50)));
         match ws.read() {
             Ok(Message::Text(text)) => {
                 let Ok(envelope) = serde_json::from_str::<Envelope>(&text) else {
@@ -487,13 +481,8 @@ fn io_loop(
                 }
             }
         }
-        // Pequena pausa para evitar spin-lock e ceder tempo de CPU a outras
-        // threads (ex.: o pump de requests que faz polling em `state.responses`).
-        thread::sleep(Duration::from_millis(1));
     }
     let _ = ws.close(None);
-    // Conexão morta: falha rápida dos requests pendentes e limpa o ponteiro
-    // compartilhado para que `ensure_connected()` reconecte.
     let mut state = inner.state.lock().unwrap();
     state.pending.clear();
     state.responses.clear();

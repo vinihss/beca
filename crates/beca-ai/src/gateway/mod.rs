@@ -143,7 +143,7 @@ mod tests {
     }
 
     fn new_client(url: &str, timeout_ms: u64) -> GatewayClient {
-        let client = GatewayClient::new(url, "segredo", Duration::from_millis(timeout_ms));
+        let client = GatewayClient::new(url, "segredo", Duration::from_millis(timeout_ms), None);
         client.connect().unwrap();
         client
     }
@@ -160,7 +160,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let client = GatewayClient::new(&bad.url, "errada", Duration::from_secs(1));
+        let client = GatewayClient::new(&bad.url, "errada", Duration::from_secs(1), None);
         let error = client.connect().unwrap_err().to_string();
         assert!(error.contains("invalid token"), "unexpected error: {error}");
         assert!(!client.is_connected());
@@ -171,7 +171,7 @@ mod tests {
                 out.send(ok_envelope(env.id.clone())).unwrap();
             }
         });
-        let client = GatewayClient::new(&good.url, "segredo", Duration::from_secs(5));
+        let client = GatewayClient::new(&good.url, "segredo", Duration::from_secs(5), None);
         assert_eq!(client.connect().unwrap(), "client-1");
         assert_eq!(client.client_id().as_deref(), Some("client-1"));
         assert!(client.is_connected());

@@ -74,13 +74,8 @@ impl Envelope {
             TYPE_EVENT => {
                 let payload: EventPayload = serde_json::from_value(self.payload_value()).ok()?;
                 if payload.event == TYPE_PERMISSION_ASKED {
-                    let mut value = payload.data.clone();
-                    if let Some(object) = value.as_object_mut() {
-                        object
-                            .entry("session_id".to_string())
-                            .or_insert_with(|| Value::String(payload.session_id.clone()));
-                    }
-                    if let Ok(asked) = serde_json::from_value::<PermissionAskedPayload>(value) {
+                    if let Some(asked) = parse_permission_asked(&payload.data, &payload.session_id)
+                    {
                         return Some(GatewayNotification::PermissionAsked(asked));
                     }
                 }
@@ -91,9 +86,17 @@ impl Envelope {
                 })
             }
             TYPE_PERMISSION_ASKED => {
-                let asked: PermissionAskedPayload =
-                    serde_json::from_value(self.payload_value()).ok()?;
-                Some(GatewayNotification::PermissionAsked(asked))
+                let payload_value = self.payload_value();
+                let session_id = payload_value
+                    .get("session_id")
+                    .or_else(|| payload_value.get("sessionID"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(asked) = parse_permission_asked(&payload_value, &session_id) {
+                    return Some(GatewayNotification::PermissionAsked(asked));
+                }
+                None
             }
             TYPE_ERROR => {
                 let err: ErrorPayload = serde_json::from_value(self.payload_value()).ok()?;
@@ -105,6 +108,53 @@ impl Envelope {
             _ => None,
         }
     }
+}
+
+/// O gateway envia `permission.asked` em dois formatos:
+/// - envelope próprio `type:"permission.asked"` com `request_id`/`tool`/`prompt`
+/// - dentro de `type:"event", event:"permission.asked"` com `id`/`action`/
+///   `resources`/`save`/`sessionID` (formato v2 do opencode serve).
+fn parse_permission_asked(
+    data: &Value,
+    fallback_session_id: &str,
+) -> Option<PermissionAskedPayload> {
+    let object = data.as_object()?;
+    let session_id = object
+        .get("session_id")
+        .or_else(|| object.get("sessionID"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_session_id)
+        .to_string();
+    let request_id = object
+        .get("request_id")
+        .or_else(|| object.get("id"))
+        .or_else(|| object.get("requestID"))
+        .and_then(Value::as_str)?
+        .to_string();
+    let tool = object
+        .get("tool")
+        .or_else(|| object.get("action"))
+        .and_then(Value::as_str)
+        .unwrap_or("tool")
+        .to_string();
+    let prompt = object
+        .get("prompt")
+        .or_else(|| object.get("resources"))
+        .and_then(|v| {
+            v.as_str().map(str::to_string).or_else(|| {
+                if v.is_array() {
+                    Some(v.to_string())
+                } else {
+                    None
+                }
+            })
+        });
+    Some(PermissionAskedPayload {
+        session_id,
+        request_id,
+        tool,
+        prompt,
+    })
 }
 
 /// Notificação assíncrona entregue pelo reader do gateway.
@@ -342,6 +392,37 @@ mod tests {
         });
         assert_eq!(direct.into_notification(), Some(expected.clone()));
         assert_eq!(nested.into_notification(), Some(expected));
+    }
+
+    #[test]
+    fn parses_opencode_v2_permission_asked_event() {
+        let env = Envelope {
+            kind: TYPE_EVENT.into(),
+            id: None,
+            payload: Some(json!({
+                "sessionID": "ses_1",
+                "event": "permission.asked",
+                "data": {
+                    "action": "skill",
+                    "id": "per_2b7b80bd1001IL8IqVBhhE5jwT",
+                    "resources": ["telegram-channel"],
+                    "save": ["telegram-channel"],
+                    "sessionID": "ses_1",
+                    "source": {"id": "chatcmpl-tool-1", "type": "tool"}
+                }
+            })),
+            trace_id: None,
+        };
+        let notification = env.into_notification().unwrap();
+        match notification {
+            GatewayNotification::PermissionAsked(asked) => {
+                assert_eq!(asked.session_id, "ses_1");
+                assert_eq!(asked.request_id, "per_2b7b80bd1001IL8IqVBhhE5jwT");
+                assert_eq!(asked.tool, "skill");
+                assert!(asked.prompt.unwrap().contains("telegram-channel"));
+            }
+            other => panic!("expected PermissionAsked, got {other:?}"),
+        }
     }
 
     #[test]

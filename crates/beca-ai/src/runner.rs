@@ -122,10 +122,19 @@ pub fn run(resident: bool) -> Result<()> {
     let session_id = saved_session.as_ref().map(|s| s.session_id.clone());
 
     let request_timeout = Duration::from_secs(cfg.request_timeout_secs);
+    let model = if !cfg.model_provider.is_empty() && !cfg.model_id.is_empty() {
+        Some(ModelRef {
+            provider_id: cfg.model_provider.clone(),
+            model_id: cfg.model_id.clone(),
+        })
+    } else {
+        None
+    };
     let gateway_client = Arc::new(GatewayClient::new(
         &cfg.gateway_url,
         &cfg.resolved_gateway_token(),
         request_timeout,
+        model,
     ));
     // Estabelece o canal de eventos ANTES de qualquer `connect()`, para que o
     // reader do gateway capture este sender (veja `client.rs`).
@@ -572,7 +581,6 @@ fn submit_inner(
         let voice_events = voice_events.clone();
         let mut partial = String::new();
         let result = (|| -> Result<()> {
-            // Garante conexão com o gateway.
             client.ensure_connected()?;
 
             let store = GatewaySessionStore::new();
@@ -606,7 +614,6 @@ fn submit_inner(
                     new_id
                 }
             };
-
             // Envia a mensagem ao gateway.
             match client.send_message(&session_id, &agent, &text)? {
                 SendOutcome::Sent => {}
@@ -652,10 +659,21 @@ fn submit_inner(
                         return Ok(());
                     }
                 };
-                let action = translate(&notification, run_id, Origin::Chat, &mut partial);
+                let origin = if is_voice {
+                    Origin::Voice
+                } else {
+                    Origin::Chat
+                };
+                let action = translate(&notification, run_id, origin, &mut partial);
                 match action {
                     TurnAction::Delta(delta) => {
-                        let _ = tx.send((run_id, StreamEvent::Delta(delta)));
+                        let _ = tx.send((run_id, StreamEvent::Delta(delta.clone())));
+                        if let Some(events) = voice_events.as_ref() {
+                            let _ = events.send(VoiceEvent::Delta {
+                                run_id,
+                                text: delta.clone(),
+                            });
+                        }
                     }
                     TurnAction::Permission {
                         asked,
@@ -693,7 +711,20 @@ fn submit_inner(
                         let _ = client.respond_permission(&session_id, &asked.request_id, decision);
                     }
                     TurnAction::Done { content, error } => {
-                        let _ = tx.send((run_id, StreamEvent::Done { content, error }));
+                        let _ = tx.send((
+                            run_id,
+                            StreamEvent::Done {
+                                content: content.clone(),
+                                error: error.clone(),
+                            },
+                        ));
+                        if let Some(events) = voice_events.as_ref() {
+                            let _ = events.send(VoiceEvent::Done {
+                                run_id,
+                                content,
+                                error,
+                            });
+                        }
                         return Ok(());
                     }
                     TurnAction::None => {}
