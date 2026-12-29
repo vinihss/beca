@@ -37,6 +37,10 @@ struct Inner {
     state: Mutex<ConnectionState>,
     out_tx: Mutex<Option<mpsc::SyncSender<String>>>,
     conn_stop: Mutex<Option<Arc<AtomicBool>>>,
+    /// Último erro de conexão do WebSocket, se houver. Preenchido pelo io_loop
+    /// quando a conexão cai inesperadamente, para que o request loop possa
+    /// reportar com detalhes ao chamador.
+    conn_error: Mutex<Option<String>>,
 }
 
 /// Resultado de `message.send`.
@@ -109,6 +113,12 @@ impl GatewayClient {
 
     pub fn client_id(&self) -> Option<String> {
         self.inner.state.lock().unwrap().client_id.clone()
+    }
+
+    /// Retorna o último erro de conexão do WebSocket, se houver.
+    /// Útil para reportar com detalhes quando a conexão cai inesperadamente.
+    pub fn conn_error(&self) -> Option<String> {
+        self.inner.conn_error.lock().unwrap().clone()
     }
 
     pub fn connect(&self) -> Result<String> {
@@ -323,27 +333,35 @@ impl GatewayClient {
     }
 
     fn request<T: Serialize>(&self, kind: &str, payload: T) -> Result<Envelope> {
-        let (out_tx, id) = {
-            let out_tx = self
-                .inner
-                .out_tx
-                .lock()
-                .unwrap()
-                .clone()
-                .context("gateway not connected")?;
-            let mut state = self.inner.state.lock().unwrap();
-            let id = {
-                state.next_id += 1;
-                format!("r{}", state.next_id)
-            };
-            state.pending.insert(id.clone(), ());
-            (out_tx, id)
+        let out_tx = self
+            .inner
+            .out_tx
+            .lock()
+            .unwrap()
+            .clone()
+            .context("gateway not connected")?;
+
+        // Se o WebSocket caiu inesperadamente, reporta o erro de conexão
+        // capturado pelo io_loop antes de tentar enviar qualquer coisa.
+        if let Ok(err) = self.inner.conn_error.lock() {
+            if let Some(e) = err.as_ref() {
+                return bail!("gateway connection error: {e}");
+            }
+        }
+
+        let mut state = self.inner.state.lock().unwrap();
+        let id = {
+            state.next_id += 1;
+            format!("r{}", state.next_id)
         };
+        state.pending.insert(id.clone(), ());
+
         let cleanup = || {
             let mut state = self.inner.state.lock().unwrap();
             state.pending.remove(&id);
             state.responses.remove(&id);
         };
+
         let envelope = match Envelope::request(kind, id.clone(), payload) {
             Ok(envelope) => envelope,
             Err(error) => {
@@ -351,6 +369,7 @@ impl GatewayClient {
                 bail!("gateway encode {kind} failed: {error}");
             }
         };
+
         let text = match serde_json::to_string(&envelope) {
             Ok(text) => text,
             Err(error) => {
@@ -358,25 +377,30 @@ impl GatewayClient {
                 bail!("gateway serialize {kind} failed: {error}");
             }
         };
+
         if out_tx.try_send(text).is_err() {
             cleanup();
             bail!("gateway io thread is gone during {kind}");
         }
+
         let start = Instant::now();
         let effective_timeout = if kind == TYPE_MESSAGE_SEND {
             self.message_timeout
         } else {
             self.request_timeout
         };
+
         loop {
             if start.elapsed() >= effective_timeout {
                 cleanup();
                 bail!("gateway request {kind} timed out");
             }
+
             let response = {
                 let mut state = self.inner.state.lock().unwrap();
                 state.responses.remove(&id)
             };
+
             if let Some(response) = response {
                 if response.kind == TYPE_ERROR {
                     let err: ErrorPayload = serde_json::from_value(response.payload_value())
@@ -387,22 +411,25 @@ impl GatewayClient {
                     bail!("gateway error {}: {}", err.code, err.message);
                 }
                 if response.kind == TYPE_SESSION_ERROR {
-                    let err: SessionErrorPayload = serde_json::from_value(response.payload_value())
-                        .unwrap_or(SessionErrorPayload {
-                            session_id: None,
-                            error: "session error".into(),
-                        });
+                    let err: SessionErrorPayload =
+                        serde_json::from_value(response.payload_value())
+                            .unwrap_or(SessionErrorPayload {
+                                session_id: None,
+                                error: "session error".into(),
+                            });
                     bail!("gateway session error: {}", err.error);
                 }
                 if response.kind == TYPE_AUTH_ERROR {
-                    let err: AuthErrorPayload = serde_json::from_value(response.payload_value())
-                        .unwrap_or(AuthErrorPayload {
-                            reason: "auth failed".into(),
-                        });
+                    let err: AuthErrorPayload =
+                        serde_json::from_value(response.payload_value())
+                            .unwrap_or(AuthErrorPayload {
+                                reason: "auth failed".into(),
+                            });
                     bail!("gateway auth error: {}", err.reason);
                 }
                 return Ok(response);
             }
+
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -474,7 +501,14 @@ fn io_loop(
                 }
                 continue;
             }
-            Err(_) => break,
+            Err(e) => {
+                // Erro inesperado do WebSocket (ex: Connection reset by peer).
+                // Registra para que o request loop possa reportar com detalhes.
+                if let Ok(mut err_guard) = inner.conn_error.lock() {
+                    *err_guard = Some(format!("{e}"));
+                }
+                break;
+            }
             Ok(_) => {
                 if conn_stop.load(Ordering::Relaxed) {
                     break;

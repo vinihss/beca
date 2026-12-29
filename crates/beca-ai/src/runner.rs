@@ -152,6 +152,10 @@ struct SharedState {
     /// Texto acumulado do turno atual (para `done` e retransmissão).
     partial: String,
     tx: mpsc::Sender<(u64, StreamEvent)>,
+    /// Janela de configuração do chat aberta/fechada.
+    config_open: bool,
+    /// Aba ativa: "conversa" | "historico".
+    active_tab: String,
 }
 
 type Shared = Arc<Mutex<SharedState>>;
@@ -234,6 +238,8 @@ pub fn run(resident: bool) -> Result<()> {
         session_id,
         partial: String::new(),
         tx,
+        config_open: false,
+        active_tab: "conversa".into(),
     }));
 
     let prompt_weak = prompt.as_weak();
@@ -299,6 +305,45 @@ pub fn run(resident: bool) -> Result<()> {
         let history_weak = history_weak.clone();
         history.on_question_answer(move |answer| {
             answer_question(&state, &prompt_weak, &history_weak, answer.into());
+        });
+    }
+
+    {
+        let state = state.clone();
+        let prompt_weak = prompt_weak.clone();
+        let history_weak = history_weak.clone();
+        history.on_config_requested(move || {
+            let state = state.clone();
+            let prompt_weak = prompt_weak.clone();
+            let history_weak = history_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let (Some(prompt), Some(history)) = (prompt_weak.upgrade(), history_weak.upgrade()) {
+                    let mut shared = state.lock().unwrap();
+                    shared.config_open = !shared.config_open;
+                    history.set_config_open(shared.config_open);
+                    refresh_ui(&prompt, &history, &shared);
+                }
+            });
+        });
+    }
+
+    {
+        let state = state.clone();
+        let prompt_weak = prompt_weak.clone();
+        let history_weak = history_weak.clone();
+        history.on_tab_selected(move |tab| {
+            let state = state.clone();
+            let prompt_weak = prompt_weak.clone();
+            let history_weak = history_weak.clone();
+            let tab = tab.to_string();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let (Some(prompt), Some(history)) = (prompt_weak.upgrade(), history_weak.upgrade()) {
+                    let mut shared = state.lock().unwrap();
+                    shared.active_tab = tab.clone();
+                    history.set_active_tab(tab.into());
+                    refresh_ui(&prompt, &history, &shared);
+                }
+            });
         });
     }
 
@@ -435,6 +480,7 @@ pub fn run(resident: bool) -> Result<()> {
                                     Some(asked.request_id.clone());
                             }
                             StreamEvent::Done { content, error } => {
+                                *streaming_since_for_ui.lock().unwrap() = None;
                                 shared.confirm_responder = None;
                                 shared.confirm_text.clear();
                                 shared.question_responder = None;
@@ -443,7 +489,14 @@ pub fn run(resident: bool) -> Result<()> {
                                 shared.question_free_text = true;
                                 shared.streaming.store(false, Ordering::Relaxed);
                                 if let Some(error) = error {
-                                    eprintln!("[ai] {error}");
+                                    // Log detalhado no console
+                                    eprintln!("[ai] erro no turno: {error}");
+                                    // Mostra o erro na tela (mesmo sem conteúdo anterior)
+                                    shared.transcript.push(UiMessage {
+                                        role: "assistant".into(),
+                                        content: format!("⚠️ Erro: {error}").into(),
+                                        streaming: false,
+                                    });
                                 }
                                 if !content.trim().is_empty() {
                                     shared.transcript.push(UiMessage {
@@ -712,22 +765,82 @@ fn submit_inner(
                 }
             }
 
+            // Confirmação pendente no chat: a decisão da UI é coletada sem
+            // bloquear a leitura de eventos do gateway (outro cliente pode
+            // resolver a permissão e o turno pode terminar antes da UI decidir).
+            let mut pending_permission: Option<(String, mpsc::Receiver<PermissionReply>, Instant)> =
+                None;
+            let reject_pending_permission =
+                |pending: &mut Option<(String, mpsc::Receiver<PermissionReply>, Instant)>,
+                 client: &GatewayClient,
+                 session_id: &str| {
+                    if let Some((request_id, _, _)) = pending.take() {
+                        let _ = client.respond_permission(
+                            session_id,
+                            &request_id,
+                            PermissionReply::Reject,
+                        );
+                    }
+                };
+
             // Loop de eventos do gateway. Turnos com ferramentas longas podem
             // ficar sem eventos por mais de 30s; o timeout também cobre a
             // perda silenciosa da conexão.
             loop {
                 if cancel.load(Ordering::Relaxed) {
+                    reject_pending_permission(&mut pending_permission, &client, &session_id);
                     finish(partial.clone(), Some("cancelled".into()));
                     return Ok(());
                 }
-                let notification = match events_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(180))
-                {
+                // Verifica se a UI decidiu a confirmação sem parar o loop.
+                match pending_permission.as_ref() {
+                    Some((request_id, reply_rx, deadline)) => match reply_rx.try_recv() {
+                        Ok(decision) => {
+                            let _ = client.respond_permission(&session_id, request_id, decision);
+                            pending_permission = None;
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => pending_permission = None,
+                        Err(mpsc::TryRecvError::Empty) if Instant::now() >= *deadline => {
+                            let _ = client.respond_permission(
+                                &session_id,
+                                request_id,
+                                PermissionReply::Reject,
+                            );
+                            pending_permission = None;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    },
+                    None => {}
+                }
+                let wait = if pending_permission.is_some() {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_secs(180)
+                };
+                let notification = match events_rx.lock().unwrap().recv_timeout(wait) {
                     Ok(n) => n,
+                    Err(mpsc::RecvTimeoutError::Timeout) if pending_permission.is_some() => {
+                        if cancel.load(Ordering::Relaxed) {
+                            reject_pending_permission(
+                                &mut pending_permission,
+                                &client,
+                                &session_id,
+                            );
+                            finish(partial.clone(), Some("cancelled".into()));
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     Err(_) => {
-                        finish(partial.clone(), Some("gateway connection lost".into()));
+                        reject_pending_permission(&mut pending_permission, &client, &session_id);
+                        // Tenta extrair o erro de conexão capturado pelo cliente WS
+                        let conn_error = client
+                            .conn_error()
+                            .unwrap_or_else(|| "conexão com o gateway foi encerrada inesperadamente".into());
+                        finish(
+                            partial.clone(),
+                            Some(format!("erro de conexão com o gateway: {conn_error}")),
+                        );
                         return Ok(());
                     }
                 };
@@ -767,7 +880,8 @@ fn submit_inner(
                     TurnAction::Permission {
                         asked, reply: None, ..
                     } => {
-                        // Chat: aguarda confirmação explícita da UI.
+                        // Chat: aguarda confirmação explícita da UI sem bloquear
+                        // os demais eventos do turno (fail-closed se expirar).
                         let (reply_tx, reply_rx) = mpsc::channel();
                         let _ = tx.send((
                             run_id,
@@ -776,13 +890,14 @@ fn submit_inner(
                                 reply_tx,
                             },
                         ));
-                        let decision = match reply_rx.recv_timeout(Duration::from_secs(120)) {
-                            Ok(r) => r,
-                            Err(_) => PermissionReply::Reject,
-                        };
-                        let _ = client.respond_permission(&session_id, &asked.request_id, decision);
+                        pending_permission = Some((
+                            asked.request_id.clone(),
+                            reply_rx,
+                            Instant::now() + Duration::from_secs(120),
+                        ));
                     }
                     TurnAction::Done { content, error } => {
+                        reject_pending_permission(&mut pending_permission, &client, &session_id);
                         finish(content, error);
                         return Ok(());
                     }
@@ -928,6 +1043,20 @@ fn answer_question(state: &Shared, prompt: &PromptWeak, history: &HistoryWeak, a
 
 fn refresh_ui(prompt: &AiPromptWindow, history: &AiHistoryWindow, shared: &SharedState) {
     let messages: Vec<UiMessage> = shared.transcript.iter().cloned().collect();
+    let widths = history_width_px();
+    let mut offsets: Vec<i32> = Vec::new();
+    let mut heights: Vec<i32> = Vec::new();
+    let mut y = 0i32;
+    for msg in &messages {
+        let h = estimate_message_height(msg, widths);
+        offsets.push(y);
+        heights.push(h);
+        y += h + 6; // gap entre mensagens
+    }
+    history.set_message_offsets(ModelRc::new(VecModel::from(offsets)));
+    history.set_message_heights(ModelRc::new(VecModel::from(heights)));
+    history.set_messages_height((y as f32).into());
+
     history.set_messages(ModelRc::new(VecModel::from(messages)));
     history.set_session_id(
         shared
@@ -949,9 +1078,52 @@ fn refresh_ui(prompt: &AiPromptWindow, history: &AiHistoryWindow, shared: &Share
     history.set_question_options(ModelRc::new(VecModel::from(options)));
     let tools: Vec<UiTool> = Vec::new(); // tools MCP pertencem ao gateway/opencode
     history.set_tools(ModelRc::new(VecModel::from(tools)));
+
     let busy = shared.streaming.load(Ordering::Relaxed);
     prompt.set_busy(busy);
     history.set_busy(busy);
+
+    // Status discreto na barra do prompt.
+    let status = if shared.confirm_responder.is_some() {
+        "aguardando confirmação no chat".into()
+    } else if shared.question_responder.is_some() {
+        "pergunta do agente — responda no prompt".into()
+    } else if busy {
+        "processando…".into()
+    } else {
+        "".into()
+    };
+    prompt.set_status_text(status);
+    history.set_config_open(shared.config_open);
+    history.set_active_tab(shared.active_tab.clone().into());
+}
+
+/// Largura útil estimada (px) para o texto de cada mensagem na história
+/// (sidebar menos padding/margem). Usada para calcular quebras de linha.
+fn history_width_px() -> f64 {
+    220.0
+}
+
+/// Estima a altura (px) de uma mensagem em texto corrido: 1 linha do rótulo
+/// (quando relevante) + N linhas de conteúdo, com ~18px de altura de linha.
+fn estimate_message_height(msg: &UiMessage, width_px: f64) -> i32 {
+    const LINE_HEIGHT: f64 = 18.0;
+    const PADDING_V: f64 = 8.0;
+    const CHAR_WIDTH: f64 = 7.0; // ~meio do font-size de 13px
+
+    let content_width = width_px.max(80.0);
+    let mut lines = 0i32;
+    for line in msg.content.split('\n') {
+        if line.is_empty() {
+            lines += 1;
+            continue;
+        }
+        let chars = line.chars().count() as f64;
+        let per_line = (content_width / CHAR_WIDTH).max(1.0) as i32;
+        lines += 1 + (chars as i32 / per_line).max(0);
+    }
+    let height = (lines as f64 * LINE_HEIGHT + PADDING_V).ceil() as i32;
+    height.max(24)
 }
 
 fn truncate_text(text: &str, max_bytes: usize) -> String {

@@ -19,6 +19,14 @@
           "/home/vinicius/rag-ui/raggai/src/mcp.ts"
         ],
         "protocol": "legacy"
+      },
+      "figma": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@alvinindra/figma-mcp-rust@latest"
+        ]
       }
     }
   }

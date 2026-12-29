@@ -146,6 +146,19 @@ pub fn ensure_defaults() -> Result<PathBuf, String> {
     }
 }
 
+/// Localiza o arquivo `.slint` que exporta o componente pedido, para compilar
+/// apenas ele (e suas importações) em vez do `library.slint` inteiro — que
+/// compila todos os componentes e deixa a abertura de janelas lenta.
+fn component_source(dir: &Path, name: &str) -> PathBuf {
+    let needle = format!("export component {name} ");
+    for (rel, content) in embedded_ui_files() {
+        if content.contains(&needle) {
+            return dir.join(rel);
+        }
+    }
+    dir.join("library.slint")
+}
+
 pub fn compile_component(name: &str) -> Result<ComponentDefinition, String> {
     let dir = ensure_defaults()?;
 
@@ -193,7 +206,7 @@ pub fn compile_component(name: &str) -> Result<ComponentDefinition, String> {
 
     let mut compiler = Compiler::default();
     compiler.set_include_paths(vec![dir.clone()]);
-    let library = dir.join("library.slint");
+    let library = component_source(&dir, name);
     let result = spin_on::spin_on(compiler.build_from_path(&library));
     for d in result.diagnostics() {
         eprintln!("[beca-ui] slint: {d}");
@@ -331,6 +344,7 @@ mod tests {
             "QuickVoiceWindow",
             "ConversationOrb",
             "AlertWindow",
+            "ListWindow",
         ] {
             if let Err(e) = super::compile_component(name) {
                 panic!("{name} failed to compile: {e}");

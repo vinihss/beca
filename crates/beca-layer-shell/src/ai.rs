@@ -246,6 +246,8 @@ impl AiState {
             let (top, right, bottom, left) = self.margins_for(kind);
             layer.set_margin(top, right, bottom, left);
             layer.set_exclusive_zone(0);
+            // O prompt precisa de exclusividade de teclado para receber
+            // digitação (TextInput). O histórico não precisa.
             layer.set_keyboard_interactivity(match kind {
                 AiSurfaceKind::Prompt => KeyboardInteractivity::Exclusive,
                 AiSurfaceKind::History => KEYBOARD_NONE,

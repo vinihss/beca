@@ -9,6 +9,7 @@ export component AiPromptWindow inherits Window {
 
     in-out property <string> query: "";
     in-out property <bool> busy: false;
+    in-out property <string> status-text: "";
 
     callback submit(string);
     callback cancel_requested();
@@ -22,6 +23,18 @@ export component AiPromptWindow inherits Window {
         border-radius: 12px;
         border-width: 1px;
         border-color: Theme.card-border;
+
+        // Status discreto (processando / executando ferramenta / respondendo)
+        if root.status-text != "" : Text {
+            x: 12px;
+            y: 3px;
+            width: parent.width - 68px;
+            text: "● " + root.status-text;
+            color: Theme.accent;
+            font-size: 10px;
+            font-weight: 600;
+            overflow: elide;
+        }
 
         // Drag handle
         Rectangle {
@@ -64,6 +77,8 @@ export component AiPromptWindow inherits Window {
                         }
                         return accept;
                     }
+                    // Deixa o TextInput processar todas as demais teclas
+                    // (caracteres, backspace, setas, etc.).
                     return reject;
                 }
             }

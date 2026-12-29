@@ -894,8 +894,11 @@ fn run_package_count(program: &str, args: &[&str], timeout: Duration) -> Option<
     }
 }
 
-/// Toggles the conversation widget: signals the running session to quit, or
-/// starts a new local `voice:converse` child and keeps its handle in `slot`.
+/// Toggles the voice widget: signals the running session to quit, or
+/// starts a new local `voice:show` child and keeps its handle in `slot`.
+///
+/// `voice:converse` não existe como comando standalone; `voice:show` é o
+/// módulo de voz disponível (abre a janela de captura de voz via layer-shell).
 pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
     let mut slot = match slot.lock() {
         Ok(s) => s,
@@ -917,7 +920,7 @@ pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
             if let Ok(mut s) = UnixStream::connect(&path) {
                 let _ = s.write_all(b"quit\n");
             } else {
-                eprintln!("[beca-bar] converse ctl unreachable: {}", path.display());
+                eprintln!("[beca-bar] voice ctl unreachable: {}", path.display());
             }
         }
         return false;
@@ -928,14 +931,14 @@ pub fn converse_spawn_or_signal(slot: &Mutex<Option<Child>>) -> bool {
             .env("BECA_NO_DAEMON", "1")
             .arg("mod")
             .arg("--local")
-            .arg("voice:converse")
+            .arg("voice:show")
             .spawn();
         match child {
             Ok(c) => {
                 *slot = Some(c);
                 return true;
             }
-            Err(e) => eprintln!("[beca-bar] failed to spawn voice:converse: {e}"),
+            Err(e) => eprintln!("[beca-bar] failed to spawn voice:show: {e}"),
         }
     }
     false

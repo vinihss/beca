@@ -115,8 +115,67 @@ fn dispatch(module: &str, action: &str, args: &[String]) -> Result<()> {
         },
         "bar" => bar::dispatch(action, args),
         "voice" => beca_voice::dispatch(action, args),
+        "shortcuts" => match action {
+            "show" => {
+                // Procura o plugin em diretórios externos registrados (ex: ~/beca-plugins/shortcuts/main.lua)
+                let script = find_plugin_script("shortcuts")?;
+                beca_core::lua::runner::run_script(&script, args)
+            }
+            "info" => {
+                println!("module: shortcuts (external plugin)");
+                Ok(())
+            }
+            other => bail!(
+                "unknown shortcuts action: {other} (expected: show, info)"
+            ),
+        },
         other => bail!(
-            "unknown module: {other} (available: ai, alert, bar, launcher, notify, osd, voice)"
+            "unknown module: {other} (available: ai, alert, bar, launcher, notify, osd, shortcuts, voice)"
         ),
     }
+}
+
+/// Procura o script de um plugin externo em diretórios conhecidos.
+/// Retorna o caminho para `<nome>/main.lua` se encontrado.
+fn find_plugin_script(name: &str) -> anyhow::Result<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let xdg_data = std::env::var("XDG_DATA_HOME").unwrap_or_default();
+
+    let candidates: Vec<std::path::PathBuf> = vec![
+        // Diretório externo padrão do usuário
+        std::path::Path::new(&home)
+            .join("beca-plugins")
+            .join(name)
+            .join("main.lua"),
+        // Diretório XDG data
+        if !xdg_data.is_empty() {
+            std::path::Path::new(&xdg_data)
+                .join("beca")
+                .join("plugins")
+                .join(name)
+                .join("main.lua")
+        } else {
+            std::path::PathBuf::new()
+        },
+        // Fallback padrão
+        std::path::Path::new(&home)
+            .join(".local/share/beca/plugins")
+            .join(name)
+            .join("main.lua"),
+    ];
+
+    for path in &candidates {
+        if path.is_file() && path.to_string_lossy().len() > 0 {
+            return Ok(path.to_string_lossy().to_string());
+        }
+    }
+
+    anyhow::bail!(
+        "plugin script '{name}' not found. Checked: {}",
+        candidates
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }

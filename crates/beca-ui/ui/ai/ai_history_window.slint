@@ -19,6 +19,13 @@ export component AiHistoryWindow inherits Window {
     in-out property <[string]> question-options: [];
     in-out property <[AiTool]> tools: [];
     in-out property <bool> tools-open: false;
+    in-out property <string> status-text: "";
+    in-out property <bool> config-open: false;
+    /// Aba ativa: "conversa" | "historico"
+    in-out property <string> active-tab: "conversa";
+    in-out property <[int]> message-offsets: [];
+    in-out property <[int]> message-heights: [];
+    in-out property <length> messages-height: 0px;
 
     callback new_session_requested();
     callback close_requested();
@@ -27,17 +34,18 @@ export component AiHistoryWindow inherits Window {
     callback question_answer(string);
     callback tools_toggle();
     callback tool_toggled(string, bool);
+    callback config_requested();
+    callback tab_selected(string);
 
     VerticalLayout {
         padding: 0px;
         spacing: 6px;
 
+        // Barra de título
         Rectangle {
             height: 56px;
-            background: Theme.card-bg.with-alpha(0.85);
+            background: Theme.card-bg.with-alpha(0.55);
             border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.card-border;
 
             HorizontalLayout {
                 padding: 10px;
@@ -63,87 +71,174 @@ export component AiHistoryWindow inherits Window {
                     }
                 }
 
-                Rectangle {
-                    width: 78px;
-                    height: 32px;
-                    horizontal-stretch: 0;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: root.tools-open ? Theme.accent : Theme.card-border;
-                    background: tools-touch.has-hover ? Theme.surface-alt : Theme.surface;
+                HorizontalLayout {
+                    spacing: 6px;
 
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "Ferramentas";
-                        color: Theme.text-main;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    // Nova sessão
+                    Rectangle {
+                        width: 90px;
+                        height: 32px;
+                        horizontal-stretch: 0;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        background: new-session-touch.has-hover ? Theme.surface-alt : Theme.surface;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Nova sessão";
+                            color: Theme.text-main;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        new-session-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.new_session_requested(); }
+                        }
                     }
 
-                    tools-touch := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.tools_toggle(); }
-                    }
-                }
-
-                Rectangle {
-                    width: 90px;
-                    height: 32px;
-                    horizontal-stretch: 0;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: Theme.card-border;
-                    background: new-session-touch.has-hover ? Theme.surface-alt : Theme.surface;
-
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "Nova sessão";
-                        color: Theme.text-main;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    // Configuração do chat
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        horizontal-stretch: 0;
+                        border-radius: 16px;
+                        background: config-touch.has-hover ? Theme.surface-alt : transparent;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "⚙";
+                            color: Theme.text-main;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        config-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.config_requested(); }
+                        }
                     }
 
-                    new-session-touch := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.new_session_requested(); }
-                    }
-                }
+                    // Fechar
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        horizontal-stretch: 0;
+                        border-radius: 16px;
+                        background: close-touch.has-hover ? Theme.surface-alt : transparent;
 
-                Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    horizontal-stretch: 0;
-                    border-radius: 16px;
-                    background: close-touch.has-hover ? Theme.surface-alt : transparent;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "×";
+                            color: Theme.text-main;
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
 
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "×";
-                        color: Theme.text-main;
-                        font-size: 18px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    close-touch := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.close_requested(); }
+                        close-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.close_requested(); }
+                        }
                     }
                 }
             }
         }
 
+        // Tabs de navegação
+        HorizontalLayout {
+            height: 36px;
+            spacing: 0;
+
+            Rectangle {
+                width: 50%;
+                background: root.active-tab == "conversa" ? Theme.accent.with-alpha(0.20) : transparent;
+                border-radius: 8px;
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 4px;
+                    spacing: 6px;
+                    Text {
+                        text: "Conversa";
+                        color: root.active-tab == "conversa" ? Theme.accent : Theme.text-main.with-alpha(0.70);
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    tab-conversa := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.tab_selected("conversa"); }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 50%;
+                background: root.active-tab == "historico" ? Theme.accent.with-alpha(0.20) : transparent;
+                border-radius: 8px;
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 4px;
+                    spacing: 6px;
+                    Text {
+                        text: "Histórico";
+                        color: root.active-tab == "historico" ? Theme.accent : Theme.text-main.with-alpha(0.70);
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    tab-historico := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.tab_selected("historico"); }
+                    }
+                }
+            }
+        }
+
+        // Status discreto
+        if root.status-text != "" : HorizontalLayout {
+            height: 24px;
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 6px;
+
+            Text {
+                text: "●";
+                color: Theme.accent;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.status-text;
+                color: Theme.accent;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Confirmação de ferramenta
         if root.confirming : Rectangle {
             height: 96px;
             background: Theme.accent.with-alpha(0.16);
@@ -231,6 +326,7 @@ export component AiHistoryWindow inherits Window {
             }
         }
 
+        // Pergunta do agente
         if root.asking : Rectangle {
             height: 116px + root.question-options.length * 30px;
             background: Theme.accent.with-alpha(0.16);
@@ -292,211 +388,79 @@ export component AiHistoryWindow inherits Window {
             }
         }
 
-        if root.tools-open : Rectangle {
-            height: 220px;
-            background: Theme.card-bg.with-alpha(0.85);
+        // Área de conteúdo (conversa ou histórico)
+        if root.active-tab == "conversa" : Rectangle {
+            vertical-stretch: 1;
+            background: Theme.card-bg.with-alpha(0.55);
             border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.card-border;
             clip: true;
 
-            VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+            if root.messages.length == 0 : Text {
+                x: 10px;
+                y: 10px;
+                text: "Nenhuma conversa nesta sessão.";
+                color: Theme.text-strong.with-alpha(0.65);
+                font-size: 14px;
+            }
 
-                HorizontalLayout {
-                    height: 18px;
-                    spacing: 6px;
+            if root.messages.length > 0 : ScrollView {
+                width: 100%;
+                height: 100%;
+                content-height: root.messages-height;
 
-                    Text {
-                        text: "Ferramentas do agente";
-                        color: Theme.text-strong;
-                        font-size: 12px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
+                for message[idx] in root.messages : Rectangle {
+                    y: root.message-offsets[idx] * 1px;
+                    height: root.message-heights[idx] * 1px;
+                    width: parent.width;
 
-                    Text {
-                        text: root.tools.length + " registradas";
-                        color: Theme.text-strong.with-alpha(0.60);
-                        font-size: 10px;
-                        horizontal-stretch: 1;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                    }
-                }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+                        spacing: 6px;
 
-                if root.tools.length == 0 : Text {
-                    text: "Nenhuma ferramenta registrada.";
-                    color: Theme.text-strong.with-alpha(0.65);
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-stretch: 1;
-                }
+                        Text {
+                            width: 46px;
+                            text: message.role == "user"
+                                ? "Você"
+                                : (message.role == "tool" ? "tool" : "Agente");
+                            color: message.role == "user"
+                                ? Theme.accent
+                                : Theme.text-strong.with-alpha(0.60);
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
 
-                if root.tools.length > 0 : ScrollView {
-                    width: 100%;
-                    height: 100%;
-                    content-height: max(0px, root.tools.length * 46px);
-
-                    for tool[idx] in root.tools : Rectangle {
-                        y: idx * 46px;
-                        height: 44px;
-                        width: parent.width;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 2px;
-                            width: parent.width - 6px;
-                            height: 42px;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: tool.enabled ? Theme.accent.with-alpha(0.55) : Theme.card-border;
-                            background: Theme.surface-alt;
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 6px;
-                                padding-top: 4px;
-                                padding-bottom: 4px;
-                                spacing: 6px;
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 1px;
-
-                                    Text {
-                                        text: tool.name;
-                                        color: tool.enabled ? Theme.text-strong : Theme.text-strong.with-alpha(0.65);
-                                        font-size: 12px;
-                                        font-weight: 700;
-                                        overflow: elide;
-                                    }
-
-                                    Text {
-                                        text: tool.description;
-                                        color: Theme.text-main.with-alpha(0.75);
-                                        font-size: 10px;
-                                        overflow: elide;
-                                    }
-                                }
-
-                                Rectangle {
-                                    width: 58px;
-                                    height: 26px;
-                                    horizontal-stretch: 0;
-                                    border-radius: 6px;
-                                    border-width: 1px;
-                                    border-color: tool.enabled ? Theme.accent : Theme.card-border;
-                                    background: tool-touch.has-hover
-                                        ? Theme.surface
-                                        : (tool.enabled ? Theme.accent.with-alpha(0.24) : Theme.surface);
-
-                                    Text {
-                                        width: 100%;
-                                        height: 100%;
-                                        text: tool.enabled ? "Ativa" : "Off";
-                                        color: Theme.text-main;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-
-                                    tool-touch := TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
-                                        clicked => { root.tool_toggled(tool.name, !tool.enabled); }
-                                    }
-                                }
-                            }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: message.content;
+                            color: message.streaming && root.busy
+                                ? Theme.accent
+                                : (message.role == "user" ? Theme.text-strong : Theme.text-main);
+                            font-size: 13px;
+                            wrap: word-wrap;
                         }
                     }
                 }
             }
         }
 
-        Rectangle {
+        if root.active-tab == "historico" : Rectangle {
             vertical-stretch: 1;
-            background: Theme.card-bg.with-alpha(0.85);
+            background: Theme.card-bg.with-alpha(0.55);
             border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.card-border;
             clip: true;
 
-            if root.messages.length == 0 : Text {
-                text: "Nenhuma conversa nesta sessão.";
-                color: Theme.text-strong.with-alpha(0.65);
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            if root.messages.length > 0 : ScrollView {
+            ScrollView {
                 width: 100%;
                 height: 100%;
-                content-height: max(0px, root.messages.length * 92px);
-
-                for message[idx] in root.messages : Rectangle {
-                    y: idx * 92px;
-                    height: 92px;
-                    width: parent.width;
-
-                    Rectangle {
-                        x: 6px;
-                        y: 3px;
-                        width: parent.width - 12px;
-                        height: 86px;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: message.streaming ? Theme.accent : Theme.card-border;
-                        background: message.streaming
-                            ? Theme.accent.with-alpha(root.busy ? 0.20 : 0.12)
-                            : Theme.surface-alt;
-
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 4px;
-
-                            Text {
-                                text: message.role == "user"
-                                    ? "Você:"
-                                    : (message.role == "tool" ? "Ferramenta:" : "Agente:");
-                                color: message.role == "user"
-                                    ? Theme.accent
-                                    : (message.streaming ? Theme.accent : Theme.text-strong);
-                                font-size: 12px;
-                                font-weight: 700;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: message.content;
-                                color: message.streaming && root.busy
-                                    ? Theme.m3-on-primary-container
-                                    : Theme.text-main;
-                                font-size: 13px;
-                                vertical-stretch: 1;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Resize grip (visual only; resize handled by layer-shell backend).
-            Rectangle {
-                x: parent.width - 18px;
-                y: parent.height - 18px;
-                width: 14px;
-                height: 14px;
                 Text {
-                    text: "⋱";
-                    color: Theme.text-strong.with-alpha(0.30);
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                    x: 10px;
+                    y: 10px;
+                    text: "Histórico da sessão: \{root.session-id}";
+                    color: Theme.text-main;
+                    font-size: 13px;
                 }
             }
         }

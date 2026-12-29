@@ -166,6 +166,18 @@ startup_timeout_secs = 5
 # trusted = false
 # timeout_secs = 30
 
+# Exemplo: servidor MCP do Figma (figma-mcp-rust).
+# Expõe 73 tools de leitura/escrita ao vivo no Figma via plugin bridge,
+# sem token da API REST e sem rate limits. Requer o plugin Figma instalado.
+# Ferramentas expostas como mcp_figma_<ferramenta> (ex.: mcp_figma_get_document,
+# mcp_figma_create_frame, mcp_figma_export_tokens).
+# [modules.ai.mcp.servers.figma]
+# command = "npx"
+# args = ["-y", "@alvinindra/figma-mcp-rust@latest"]
+# enabled = true
+# trusted = false             # true = libera sem confirmação; false = sempre pede confirmação
+# timeout_secs = 30
+
 # [modules.launcher]
 # enabled = true
 

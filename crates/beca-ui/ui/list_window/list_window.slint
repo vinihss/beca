@@ -1,0 +1,94 @@
+import { Theme } from "../theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export component ListWindow inherits Window {
+    title: root.window-title;
+    in property <string> window-title: "Lista";
+    in property <string> items-text: "";
+    in property <bool> close_on_esc: true;
+
+    callback closed();
+    callback search-changed(string);
+
+    width: 700px;
+    height: 500px;
+    background: transparent;
+    no-frame: true;
+    forward-focus: search-input;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.card-bg;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.card-border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            Text {
+                text: root.window-title;
+                color: Theme.text-strong;
+                font-size: 18px;
+                font-weight: 700;
+            }
+
+            // Campo de busca live: apenas ícone de lupa como placeholder visual
+            Rectangle {
+                width: 100%;
+                height: 36px;
+                background: Theme.surface-alt;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+
+                    Text {
+                        text: "🔍";
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+
+                    search-input := TextInput {
+                        horizontal-stretch: 1;
+                        height: 100%;
+                        vertical-alignment: center;
+                        color: Theme.text-main;
+                        font-size: 13px;
+                        edited => {
+                            root.search-changed(search-input.text);
+                        }
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape && root.close_on_esc) {
+                                root.closed();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+            }
+
+            ScrollView {
+                width: 100%;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding: 4px;
+                    Text {
+                        text: root.items-text;
+                        color: Theme.text-main;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

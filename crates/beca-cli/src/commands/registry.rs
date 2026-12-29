@@ -17,6 +17,10 @@ pub fn list_modules() -> Vec<(&'static str, &'static str)> {
             "voice",
             "Voice capture, quick prompt, conversation and assistant",
         ),
+        (
+            "shortcuts",
+            "Floating window showing configured shortcuts (external plugin)",
+        ),
     ]
 }
 
@@ -116,6 +120,17 @@ pub fn module_info(name: &str) -> Option<String> {
              note: with wake enabled, say the phrase + question in one utterance\n\
                    (e.g. \"olá mefisto, que horas são?\") to open the orb and get an answer\n\
              flags: --hold, --respond/--assist/--tts, --no-respond, -i/--input, -o/--output, --run"
+                .to_string(),
+        ),
+        "shortcuts" => Some(
+            "module: shortcuts (external plugin)\n\
+             description: Floating window showing configured Hyprland shortcuts\n\
+             actions:\n\
+               show            Open the shortcuts window\n\
+               info            Show this info\n\
+             source: $HOME/beca-plugins/shortcuts/main.lua\n\
+             note: reads ~/Documentos/Obsidian Vault/OS/hyprland-keybinds.md\n\
+             features: live search, resizable window"
                 .to_string(),
         ),
         _ => None,

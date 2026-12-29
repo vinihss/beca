@@ -121,14 +121,31 @@ pub fn fast_reply_events(run_id: u64, text: String) -> [VoiceEvent; 2] {
 }
 
 fn extract_error(data: &Value) -> Option<String> {
-    for key in ["error", "message", "reason"] {
+    // Tenta campos conhecidos de erro no payload do gateway
+    for key in ["error", "message", "reason", "detail", "description", "err"] {
         if let Some(text) = data.get(key).and_then(Value::as_str)
             && !text.trim().is_empty()
         {
             return Some(text.trim().to_string());
         }
     }
+    // Se houver um campo code, tenta montar "code: message"
+    if let Some(code) = data.get("code").and_then(Value::as_str) {
+        if let Some(msg) = data.get("message").and_then(Value::as_str) {
+            if !msg.trim().is_empty() {
+                return Some(format!("{code}: {msg}"));
+            }
+        }
+        return Some(code.trim().to_string());
+    }
     None
+}
+
+/// Monta uma mensagem de erro descritiva para erros de conexão/transport.
+/// Usado quando o erro vem da camada de rede (WebSocket fechado, timeout, etc.)
+/// e não do payload JSON do gateway.
+pub fn connection_error_message(source: &str, detail: &str) -> String {
+    format!("erro de conexão com o gateway ({source}): {detail}")
 }
 
 fn truncate(text: &str, max: usize) -> String {

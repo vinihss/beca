@@ -172,6 +172,15 @@ fn install_system(lua: &Lua, beca: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    system.set(
+        "json_decode",
+        lua.create_function(|lua, s: String| {
+            let v: serde_json::Value = serde_json::from_str(&s)
+                .map_err(|e| mlua::Error::RuntimeError(format!("json_decode: {e}")))?;
+            json_to_lua(lua, &v)
+        })?,
+    )?;
+
     Ok(())
 }
 
@@ -301,6 +310,7 @@ fn install_events(lua: &Lua, beca: &Table) -> mlua::Result<()> {
 
 use mlua::UserData;
 use mlua::UserDataMethods;
+use slint::ComponentHandle as SlintComponentHandle;
 use slint_interpreter::{ComponentHandle, ComponentInstance, Value as SlintValue};
 
 fn copy_to_clipboard(text: &str) -> bool {
@@ -582,20 +592,206 @@ fn install_hyprland(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+enum WindowInstance {
+    /// Janela compilada pelo interpretador Slint em runtime.
+    Interpreter(ComponentInstance),
+    /// Janela com binding Rust pré-compilado (sem compilação em runtime).
+    List(beca_ui::ListWindow),
+}
+
+struct GenericAppHandle(WindowInstance);
+
+impl GenericAppHandle {
+    fn set_prop(&self, key: &str, value: SlintValue) -> Result<(), String> {
+        match &self.0 {
+            WindowInstance::Interpreter(app) => app
+                .set_property(key, value)
+                .map_err(|e| format!("set {key}: {e}")),
+            WindowInstance::List(app) => match (key, value) {
+                ("window-title", SlintValue::String(s)) => {
+                    app.set_window_title(s);
+                    Ok(())
+                }
+                ("items-text", SlintValue::String(s)) => {
+                    app.set_items_text(s);
+                    Ok(())
+                }
+                ("close_on_esc", SlintValue::Bool(b)) => {
+                    app.set_close_on_esc(b);
+                    Ok(())
+                }
+                (k, _) => Err(format!("set {k}: unsupported property on ListWindow")),
+            },
+        }
+    }
+    fn get_prop(&self, key: &str) -> Result<SlintValue, String> {
+        match &self.0 {
+            WindowInstance::Interpreter(app) => app
+                .get_property(key)
+                .map_err(|e| format!("get {key}: {e}")),
+            WindowInstance::List(app) => match key {
+                "window-title" => Ok(SlintValue::String(app.get_window_title().into())),
+                "items-text" => Ok(SlintValue::String(app.get_items_text().into())),
+                "close_on_esc" => Ok(SlintValue::Bool(app.get_close_on_esc())),
+                k => Err(format!("get {k}: unsupported property on ListWindow")),
+            },
+        }
+    }
+    fn set_callback(
+        &self,
+        name: &str,
+        f: Box<dyn Fn(&[SlintValue]) -> SlintValue>,
+    ) -> Result<(), String> {
+        match &self.0 {
+            WindowInstance::Interpreter(app) => app
+                .set_callback(name, f)
+                .map_err(|e| format!("set_callback {name}: {e}")),
+            WindowInstance::List(_) => Ok(()),
+        }
+    }
+    fn show(&self) -> Result<(), String> {
+        match &self.0 {
+            WindowInstance::Interpreter(app) => app.show().map_err(|e| format!("show: {e}")),
+            WindowInstance::List(app) => {
+                SlintComponentHandle::show(app).map_err(|e| format!("show: {e}"))
+            }
+        }
+    }
+    fn hide(&self) -> Result<(), String> {
+        match &self.0 {
+            WindowInstance::Interpreter(app) => app.hide().map_err(|e| format!("hide: {e}")),
+            WindowInstance::List(app) => {
+                SlintComponentHandle::hide(app).map_err(|e| format!("hide: {e}"))
+            }
+        }
+    }
+}
+
+struct GenericAppUserData(GenericAppHandle);
+
+impl UserData for GenericAppUserData {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("set", |_, this, (key, value): (String, String)| {
+            this.0
+                .set_prop(&key, SlintValue::String(value.into()))
+                .map_err(|e| mlua::Error::RuntimeError(e))?;
+            Ok(())
+        });
+        methods.add_method("set_bool", |_, this, (key, value): (String, bool)| {
+            this.0
+                .set_prop(&key, SlintValue::Bool(value))
+                .map_err(|e| mlua::Error::RuntimeError(e))?;
+            Ok(())
+        });
+        methods.add_method("set_items", |_lua, this, items: Table| {
+            let mut lines: Vec<String> = Vec::new();
+            for item in items.sequence_values::<String>().flatten() {
+                lines.push(item);
+            }
+            this
+                .0
+                .set_prop("items-text", SlintValue::String(lines.join("\n").into()))
+                .map_err(|e| mlua::Error::RuntimeError(e))?;
+            Ok(())
+        });
+        methods.add_method("get", |_, this, key: String| -> mlua::Result<String> {
+            match this.0.get_prop(&key).map_err(|e| mlua::Error::RuntimeError(e))? {
+                SlintValue::String(s) => Ok(s.to_string()),
+                _ => Ok(String::new()),
+            }
+        });
+        methods.add_method("on", |_lua, this, (event, func): (String, Function)| {
+            let f = func;
+            let _ = this.0.set_callback(&event, Box::new(move |_args: &[SlintValue]| {
+                let _ = f.call::<()>(());
+                SlintValue::Void
+            }));
+            Ok(())
+        });
+        methods.add_method("call", |_, _, _: (String, Option<String>, Option<String>)| {
+            Ok(Value::Nil)
+        });
+        methods.add_method("run", |_, this, ()| {
+            let _ = this.0.show();
+            let _ = slint_interpreter::run_event_loop();
+            Ok(())
+        });
+        methods.add_method("show", |_, this, ()| {
+            if let Err(e) = this.0.show() {
+                let _ = slint_interpreter::quit_event_loop();
+                return Err(mlua::Error::RuntimeError(e));
+            }
+            Ok(())
+        });
+        methods.add_method("hide", |_, this, ()| {
+            let _ = this.0.hide();
+            Ok(())
+        });
+    }
+}
+
 fn install_ui(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     let ui: Table = beca.get("ui")?;
     ui.set(
         "window",
-        lua.create_function(|_, name: String| -> mlua::Result<AppUserData> {
+        lua.create_function(|_, name: String| -> mlua::Result<GenericAppUserData> {
             match name.as_str() {
                 "VoiceCaptureWindow" => {
                     let app = beca_ui::ui_loader::create("VoiceCaptureWindow")
                         .map_err(mlua::Error::RuntimeError)?;
                     apply_theme_voice(&app);
-                    Ok(AppUserData(AppHandle::VoiceCapture(app)))
+                    Ok(GenericAppUserData(GenericAppHandle(
+                        WindowInstance::Interpreter(app),
+                    )))
                 }
                 _ => Err(mlua::Error::RuntimeError(format!("unknown window: {name}"))),
             }
+        })?,
+    )?;
+    ui.set(
+        "listWindow",
+        lua.create_function(|_lua, config: Table| -> mlua::Result<GenericAppUserData> {
+            let app = beca_ui::ListWindow::new()
+                .map_err(|e| mlua::Error::RuntimeError(format!("create ListWindow: {e}")))?;
+            {
+                let resolved = crate::config::load();
+                let global = app.global::<beca_ui::Theme>();
+                beca_ui::theme::apply_voice_theme_typed(&global, &resolved.theme.voice_theme());
+            }
+
+            if let Ok(title) = config.get::<String>("title") {
+                app.set_window_title(title.into());
+            }
+            if let Ok(items) = config.get::<Table>("items") {
+                let mut lines: Vec<String> = Vec::new();
+                for item in items.sequence_values::<String>().flatten() {
+                    lines.push(item);
+                }
+                app.set_items_text(lines.join("\n").into());
+            }
+            if let Ok(close_on_esc) = config.get::<bool>("close_on_esc") {
+                app.set_close_on_esc(close_on_esc);
+            }
+
+            // Registra callback de fechamento
+            if let Ok(on_closed) = config.get::<Function>("on_close") {
+                let f = on_closed;
+                app.on_closed(move || {
+                    let _ = f.call::<()>(());
+                });
+            }
+
+            // Registra callback de busca live
+            if let Ok(on_search) = config.get::<Function>("on_search") {
+                let f = on_search;
+                app.on_search_changed(move |text| {
+                    let _ = f.call::<()>((text.to_string(),));
+                });
+            }
+
+            Ok(GenericAppUserData(GenericAppHandle(WindowInstance::List(
+                app,
+            ))))
         })?,
     )?;
     ui.set(
