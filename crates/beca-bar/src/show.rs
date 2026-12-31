@@ -1,283 +1,248 @@
 use super::*;
 use crate::hyprland::{clear_reserved_for_position, dock_bar_hyprland, set_monitor_reserved};
 use beca_core::BarProperties;
+use beca_ui::{BarWindow, Theme, WorkspaceItem};
 use beca_widgets::{
     WidgetAction, WidgetController, WidgetId, WidgetLayout, WidgetSink, WorkspacesInfo,
 };
-use slint::{ModelRc, VecModel};
-use slint_interpreter::{ComponentInstance, Struct, Value};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-struct InterpreterSink<'a> {
-    app: &'a ComponentInstance,
+struct TypedSink<'a> {
+    app: &'a BarWindow,
 }
 
-impl InterpreterSink<'_> {
-    fn write(&self, property: String, value: Value) {
-        let _ = self.app.set_property(property.as_str(), value);
-    }
-}
-
-impl WidgetSink for InterpreterSink<'_> {
-    fn set_visible(&self, id: beca_widgets::WidgetId, visible: bool) {
-        self.write(format!("show-{}", id.as_str()), Value::Bool(visible));
-    }
-
-    fn set_section(&self, id: beca_widgets::WidgetId, section: &'static str) {
-        self.write(
-            format!("{}-section", id.as_str()),
-            Value::String(section.into()),
-        );
-    }
-
-    fn set_text(&self, id: beca_widgets::WidgetId, text: &str) {
-        self.write(format!("{}-text", id.as_str()), Value::String(text.into()));
-    }
-
-    fn set_muted(&self, id: beca_widgets::WidgetId, muted: bool) {
-        let property = match id {
-            beca_widgets::WidgetId::VolumeOut => "volume-out-muted",
-            beca_widgets::WidgetId::VolumeIn => "volume-in-muted",
-            _ => return,
-        };
-        self.write(property.into(), Value::Bool(muted));
-    }
-
-    fn set_active(&self, id: beca_widgets::WidgetId, active: bool) {
-        if id != beca_widgets::WidgetId::Conversation {
-            return;
+impl WidgetSink for TypedSink<'_> {
+    fn set_visible(&self, id: WidgetId, visible: bool) {
+        match id {
+            WidgetId::Launcher => self.app.set_show_launcher(visible),
+            WidgetId::Clock => self.app.set_show_clock(visible),
+            WidgetId::Conversation => self.app.set_show_conversation(visible),
+            WidgetId::VolumeOut => self.app.set_show_volume_out(visible),
+            WidgetId::VolumeIn => self.app.set_show_volume_in(visible),
+            WidgetId::Network => self.app.set_show_network(visible),
+            WidgetId::Alerts => self.app.set_show_alerts(visible),
+            WidgetId::Bluetooth => self.app.set_show_bluetooth(visible),
+            WidgetId::Cpu => self.app.set_show_cpu(visible),
+            WidgetId::Memory => self.app.set_show_memory(visible),
+            WidgetId::Disk => self.app.set_show_disk(visible),
+            WidgetId::Workspaces => self.app.set_show_workspaces(visible),
+            WidgetId::Package => self.app.set_show_package(visible),
         }
-        self.write("conversation-active".into(), Value::Bool(active));
+    }
+
+    fn set_section(&self, id: WidgetId, section: &'static str) {
+        match id {
+            WidgetId::Launcher => self.app.set_launcher_section(section.into()),
+            WidgetId::Clock => self.app.set_clock_section(section.into()),
+            WidgetId::Conversation => self.app.set_conversation_section(section.into()),
+            WidgetId::VolumeOut => self.app.set_volume_out_section(section.into()),
+            WidgetId::VolumeIn => self.app.set_volume_in_section(section.into()),
+            WidgetId::Network => self.app.set_network_section(section.into()),
+            WidgetId::Alerts => self.app.set_alerts_section(section.into()),
+            WidgetId::Bluetooth => self.app.set_bluetooth_section(section.into()),
+            WidgetId::Cpu => self.app.set_cpu_section(section.into()),
+            WidgetId::Memory => self.app.set_memory_section(section.into()),
+            WidgetId::Disk => self.app.set_disk_section(section.into()),
+            WidgetId::Workspaces => self.app.set_workspaces_section(section.into()),
+            WidgetId::Package => self.app.set_package_section(section.into()),
+        }
+    }
+
+    fn set_text(&self, id: WidgetId, text: &str) {
+        match id {
+            WidgetId::Clock => self.app.set_clock_text(text.into()),
+            WidgetId::VolumeOut => self.app.set_volume_out_text(text.into()),
+            WidgetId::VolumeIn => self.app.set_volume_in_text(text.into()),
+            WidgetId::Network => self.app.set_network_text(text.into()),
+            WidgetId::Alerts => self.app.set_alerts_text(text.into()),
+            WidgetId::Bluetooth => self.app.set_bluetooth_text(text.into()),
+            WidgetId::Cpu => self.app.set_cpu_text(text.into()),
+            WidgetId::Memory => self.app.set_memory_text(text.into()),
+            WidgetId::Disk => self.app.set_disk_text(text.into()),
+            WidgetId::Package => self.app.set_package_text(text.into()),
+            WidgetId::Workspaces | WidgetId::Launcher | WidgetId::Conversation => {}
+        }
+    }
+
+    fn set_muted(&self, id: WidgetId, muted: bool) {
+        match id {
+            WidgetId::VolumeOut => self.app.set_volume_out_muted(muted),
+            WidgetId::VolumeIn => self.app.set_volume_in_muted(muted),
+            _ => {}
+        }
+    }
+
+    fn set_active(&self, id: WidgetId, active: bool) {
+        if id == WidgetId::Conversation {
+            self.app.set_conversation_active(active);
+        }
     }
 
     fn set_workspaces(&self, id: WidgetId, info: &WorkspacesInfo) {
         if id != WidgetId::Workspaces {
             return;
         }
-        let items: Vec<Value> = info
+        let items: Vec<WorkspaceItem> = info
             .items
             .iter()
-            .map(|workspace| {
-                Value::Struct(Struct::from_iter([
-                    ("id".to_string(), Value::Number(workspace.id as f64)),
-                    (
-                        "name".to_string(),
-                        Value::String(workspace.name.clone().into()),
-                    ),
-                    (
-                        "label".to_string(),
-                        Value::String(workspace.label.clone().into()),
-                    ),
-                    ("active".to_string(), Value::Bool(workspace.active)),
-                    ("focused".to_string(), Value::Bool(workspace.focused)),
-                    ("occupied".to_string(), Value::Bool(workspace.occupied)),
-                    ("special".to_string(), Value::Bool(workspace.special)),
-                ]))
+            .map(|workspace| WorkspaceItem {
+                id: workspace.id,
+                name: workspace.name.clone().into(),
+                label: workspace.label.clone().into(),
+                active: workspace.active,
+                focused: workspace.focused,
+                occupied: workspace.occupied,
+                special: workspace.special,
             })
             .collect();
-        self.write(
-            "workspaces-items".into(),
-            Value::Model(ModelRc::new(VecModel::from(items))),
-        );
+        let current: Vec<WorkspaceItem> = self.app.get_workspaces_items().iter().collect();
+        if current == items {
+            return;
+        }
+        self.app
+            .set_workspaces_items(ModelRc::new(VecModel::from(items)));
     }
 }
 
-fn apply_action(app: &ComponentInstance, controller: &WidgetController, action: WidgetAction) {
-    let sink = InterpreterSink { app };
-    if let Some(update) = controller.act(action) {
-        update.apply(&sink);
+fn apply_action(weak: slint::Weak<BarWindow>, controller: &WidgetController, action: WidgetAction) {
+    if let Some(app) = weak.upgrade() {
+        let sink = TypedSink { app: &app };
+        if let Some(update) = controller.act(action) {
+            update.apply(&sink);
+        }
     }
 }
 
-fn bind_callbacks(app: &ComponentInstance, controller: WidgetController) {
+fn bind_callbacks(app: &BarWindow, controller: WidgetController) {
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("launcher-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::Launcher);
-            }
-            Value::Void
+        app.on_launcher_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::Launcher);
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("alerts-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::Alerts);
-            }
-            Value::Void
+        app.on_alerts_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::Alerts);
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("conversation-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::ConversationToggle);
-            }
-            Value::Void
+        app.on_conversation_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::ConversationToggle);
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("volume-out-scrolled", move |args| {
-            let delta = scroll_delta(args);
+        app.on_volume_out_scrolled(move |delta| {
             if delta == 0.0 {
-                return Value::Void;
+                return;
             }
-            if let Some(app) = weak.upgrade() {
-                apply_action(
-                    &app,
-                    &controller,
-                    WidgetAction::VolumeScroll {
-                        id: beca_widgets::WidgetId::VolumeOut,
-                        up: delta > 0.0,
-                    },
-                );
-            }
-            Value::Void
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::VolumeScroll {
+                    id: WidgetId::VolumeOut,
+                    up: delta > 0.0,
+                },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("volume-in-scrolled", move |args| {
-            let delta = scroll_delta(args);
+        app.on_volume_in_scrolled(move |delta| {
             if delta == 0.0 {
-                return Value::Void;
+                return;
             }
-            if let Some(app) = weak.upgrade() {
-                apply_action(
-                    &app,
-                    &controller,
-                    WidgetAction::VolumeScroll {
-                        id: beca_widgets::WidgetId::VolumeIn,
-                        up: delta > 0.0,
-                    },
-                );
-            }
-            Value::Void
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::VolumeScroll {
+                    id: WidgetId::VolumeIn,
+                    up: delta > 0.0,
+                },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("volume-out-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(
-                    &app,
-                    &controller,
-                    WidgetAction::VolumeMute {
-                        id: beca_widgets::WidgetId::VolumeOut,
-                    },
-                );
-            }
-            Value::Void
+        app.on_volume_out_clicked(move || {
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::VolumeMute {
+                    id: WidgetId::VolumeOut,
+                },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("volume-in-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(
-                    &app,
-                    &controller,
-                    WidgetAction::VolumeMute {
-                        id: beca_widgets::WidgetId::VolumeIn,
-                    },
-                );
-            }
-            Value::Void
+        app.on_volume_in_clicked(move || {
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::VolumeMute {
+                    id: WidgetId::VolumeIn,
+                },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("network-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::Network);
-            }
-            Value::Void
+        app.on_network_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::Network);
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("bluetooth-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::Bluetooth);
-            }
-            Value::Void
+        app.on_bluetooth_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::Bluetooth);
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("workspace-clicked", move |args| {
-            let name = args
-                .first()
-                .and_then(|value| match value {
-                    Value::String(name) => Some(name.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::WorkspaceClick { name });
-            }
-            Value::Void
+        app.on_workspace_clicked(move |name| {
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::WorkspaceClick {
+                    name: name.to_string(),
+                },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("workspace-scrolled", move |args| {
-            let delta = scroll_delta(args);
+        app.on_workspace_scrolled(move |delta| {
             if delta == 0.0 {
-                return Value::Void;
+                return;
             }
-            if let Some(app) = weak.upgrade() {
-                apply_action(
-                    &app,
-                    &controller,
-                    WidgetAction::WorkspaceScroll { up: delta > 0.0 },
-                );
-            }
-            Value::Void
+            apply_action(
+                weak.clone(),
+                &controller,
+                WidgetAction::WorkspaceScroll { up: delta > 0.0 },
+            );
         });
     }
-
     {
         let weak = app.as_weak();
         let controller = controller.clone();
-        let _ = app.set_callback("package-clicked", move |_args| {
-            if let Some(app) = weak.upgrade() {
-                apply_action(&app, &controller, WidgetAction::PackageRefresh);
-            }
-            Value::Void
+        app.on_package_clicked(move || {
+            apply_action(weak.clone(), &controller, WidgetAction::PackageRefresh);
         });
     }
-}
-
-fn scroll_delta(args: &[Value]) -> f32 {
-    args.first()
-        .and_then(|value| match value {
-            Value::Number(number) => Some(*number as f32),
-            _ => None,
-        })
-        .unwrap_or(0.0)
 }
 
 pub fn show(position: &str) -> Result<()> {
@@ -333,44 +298,33 @@ pub fn show(position: &str) -> Result<()> {
 
     let theme = resolved.theme.voice_theme();
 
-    let app = ui_loader::create("BarWindow").map_err(|e| anyhow::anyhow!(e))?;
-    ui_loader::apply_theme_global(&app, &theme);
+    let app = BarWindow::new().map_err(|e| anyhow::anyhow!("create BarWindow: {e}"))?;
+    let tokens = beca_ui::theme::ThemeTokens::from_voice_theme(&theme);
+    tokens.apply_typed(&app.global::<Theme>());
 
     let props = BarProperties::from_config(&bar_cfg);
     let layout = WidgetLayout::from_lookup(|name| props.section(name));
     let controller = WidgetController::new(layout, widgets.clock.format.clone());
 
     {
-        let sink = InterpreterSink { app: &app };
+        let sink = TypedSink { app: &app };
         controller.apply_layout(&sink);
         controller.sample_all(&sink);
     }
 
-    let _ = app.set_property("position", Value::String(position.into()));
-    let _ = app.set_property(
-        "launcher-label",
-        Value::String(widgets.launcher.label.clone().into()),
-    );
-    let _ = app.set_property(
-        "begin-align",
-        Value::String(bar_cfg.begin_align.clone().into()),
-    );
-    let _ = app.set_property(
-        "center-align",
-        Value::String(bar_cfg.center_align.clone().into()),
-    );
-    let _ = app.set_property("end-align", Value::String(bar_cfg.end_align.clone().into()));
-    let _ = app.set_property(
-        "background-opacity",
-        Value::Number(bar_cfg.background_opacity as f64),
-    );
-    let _ = app.set_property("show-border", Value::Bool(bar_cfg.show_border));
+    app.set_position(position.into());
+    app.set_launcher_label(widgets.launcher.label.clone().into());
+    app.set_begin_align(bar_cfg.begin_align.clone().into());
+    app.set_center_align(bar_cfg.center_align.clone().into());
+    app.set_end_align(bar_cfg.end_align.clone().into());
+    app.set_background_opacity(bar_cfg.background_opacity);
+    app.set_show_border(bar_cfg.show_border);
     if let Some(color) = bar_cfg
         .background
         .as_ref()
         .and_then(|s| beca_ui::theme::parse_color(s))
     {
-        let _ = app.set_property("bar-background", Value::Brush(color.into()));
+        app.set_bar_background(slint::Brush::SolidColor(color));
     }
 
     bind_callbacks(&app, controller.clone());
@@ -384,9 +338,9 @@ pub fn show(position: &str) -> Result<()> {
             while running_flag.load(Ordering::Relaxed) {
                 if let Some(update) = controller.sample(group) {
                     let weak2 = weak.clone();
-                    let _ = ui_loader::invoke_on_event_loop(move || {
+                    let _ = beca_ui::host::invoke_on_event_loop(move || {
                         if let Some(app) = weak2.upgrade() {
-                            let sink = InterpreterSink { app: &app };
+                            let sink = TypedSink { app: &app };
                             update.apply(&sink);
                         }
                     });
@@ -408,8 +362,9 @@ pub fn show(position: &str) -> Result<()> {
         }
     });
 
-    ui_loader::show(&app).map_err(|e| anyhow::anyhow!(e))?;
-    ui_loader::run_event_loop().map_err(|e| anyhow::anyhow!(e))?;
+    app.show()
+        .map_err(|e| anyhow::anyhow!("show BarWindow: {e}"))?;
+    beca_ui::host::run_event_loop().map_err(|e| anyhow::anyhow!(e))?;
     running.store(false, Ordering::Relaxed);
 
     if exclusive {

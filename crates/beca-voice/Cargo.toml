@@ -1,14 +1,55 @@
 [package]
 name = "beca-voice"
-edition.workspace = true
-version.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-slint.workspace = true
-slint-interpreter.workspace = true
-beca-core = { path = "../beca-core" }
-beca-process = { path = "../beca-process" }
-beca-ui = { path = "../beca-ui" }
-beca-layer-shell = { path = "../beca-layer-shell" }
-serde_json.workspace = true
+earshot = "1.2.2"
+wayland-client = "0.31"
+calloop = "0.13"
+xkeysym = "0.2"
+
+[package.edition]
+workspace = true
+
+[package.version]
+workspace = true
+
+[dependencies.anyhow]
+workspace = true
+
+[dependencies.slint]
+workspace = true
+
+[dependencies.beca-core]
+path = "../beca-core"
+
+[dependencies.beca-process]
+path = "../beca-process"
+
+[dependencies.beca-ui]
+path = "../beca-ui"
+
+[dependencies.beca-layer-shell]
+path = "../beca-layer-shell"
+
+[dependencies.serde_json]
+workspace = true
+
+[dependencies.cpal]
+workspace = true
+
+[dependencies.hound]
+workspace = true
+
+[dependencies.ureq]
+workspace = true
+
+[dependencies.mlua]
+workspace = true
+
+[dependencies.smithay-client-toolkit]
+version = "0.18"
+default-features = false
+features = [ "calloop", "xkbcommon",]
+
+[build-dependencies.slint-build]
+workspace = true

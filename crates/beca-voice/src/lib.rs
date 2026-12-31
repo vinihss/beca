@@ -1,9 +1,38 @@
 use anyhow::{Result, bail};
+slint::include_modules!();
+
+pub mod lua;
+pub mod voice;
+pub mod ui;
+pub mod layer_shell;
+
+pub use lua::install_lua;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use voice::*;
+
+/// Converts beca-ui's VoiceTheme to beca-voice's local VoiceTheme
+fn convert_voice_theme(t: beca_ui::theme::VoiceTheme) -> crate::ui::types::VoiceTheme {
+    crate::ui::types::VoiceTheme {
+        background: t.background,
+        text_main: t.text_main,
+        card_bg: t.card_bg,
+        card_border: t.card_border,
+        surface: t.surface,
+        surface_alt: t.surface_alt,
+        border: t.border,
+        text_strong: t.text_strong,
+        accent: t.accent,
+        accent_success: t.accent_success,
+        accent_danger: t.accent_danger,
+        recording: t.recording,
+        radius: t.radius,
+        dark_mode: t.dark_mode,
+    }
+}
 
 fn run_voice_layer_shell_show(action: &str, args: &[String]) -> Result<()> {
     let force_window = std::env::var_os("BECA_VOICE_FORCE_WINDOW").is_some();
@@ -26,8 +55,8 @@ fn run_voice_layer_shell_show(action: &str, args: &[String]) -> Result<()> {
         let msw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         queue.borrow_mut().push_back(msw.clone());
 
-        beca_ui::ui_loader::set_custom_event_loop(move || {
-            beca_layer_shell::run_voice_layer_shell(msw.clone())
+        beca_ui::host::set_custom_event_loop(move || {
+            crate::layer_shell::run_voice_layer_shell(msw.clone())
         });
 
         unsafe { std::env::set_var("BECA_VOICE_LAYER_SHELL", "1") };
@@ -84,7 +113,7 @@ fn run_voice_layer_shell_show(action: &str, args: &[String]) -> Result<()> {
     run_voice_session(args)
 }
 
-fn ui_texts_from_config(ui: &beca_core::config::VoiceUiConfig) -> beca_ui::voice::VoiceUiTexts {
+fn ui_texts_from_config(ui: &beca_core::config::VoiceUiConfig) -> crate::voice::VoiceUiTexts {
     let opt = |s: &str| -> Option<String> {
         if s.trim().is_empty() {
             None
@@ -92,7 +121,7 @@ fn ui_texts_from_config(ui: &beca_core::config::VoiceUiConfig) -> beca_ui::voice
             Some(s.to_string())
         }
     };
-    beca_ui::voice::VoiceUiTexts {
+    crate::voice::VoiceUiTexts {
         status_recording: opt(&ui.status_recording),
         status_transcribing: opt(&ui.status_transcribing),
         status_responding: opt(&ui.status_responding),
@@ -117,7 +146,7 @@ fn ensure_ai_resident() -> Result<()> {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    let ctl = beca_ui::voice::ai_client::control_socket_path();
+    let ctl = crate::voice::ai_client::control_socket_path();
     if UnixStream::connect(&ctl).is_ok() {
         return Ok(());
     }
@@ -150,9 +179,9 @@ fn run_voice_session(args: &[String]) -> Result<()> {
     let resolved = beca_core::config::load();
     eprintln!("[voice][timing] config+theme loaded in {:?}", t0.elapsed());
     let voice = &resolved.config.modules.voice;
-    let theme = resolved.theme.voice_theme();
+    let theme = convert_voice_theme(resolved.theme.voice_theme());
     let ui_texts = ui_texts_from_config(&voice.ui);
-    let respond_cfg = beca_ui::voice::RespondConfig {
+    let respond_cfg = crate::voice::RespondConfig {
         tts_command: voice.tts_command.clone(),
     };
 
@@ -187,7 +216,7 @@ fn run_voice_session(args: &[String]) -> Result<()> {
         }
     }
 
-    let vc_args = beca_ui::voice::Args {
+    let vc_args = crate::voice::Args {
         output,
         input,
         run: run_cmd,
@@ -197,7 +226,7 @@ fn run_voice_session(args: &[String]) -> Result<()> {
     if respond {
         ensure_ai_resident()?;
     }
-    beca_ui::voice::run_configured(
+    crate::voice::run_configured(
         vc_args,
         theme,
         ui_texts,
@@ -210,9 +239,9 @@ fn run_voice_session(args: &[String]) -> Result<()> {
 fn run_quick_session(args: &[String]) -> Result<()> {
     let resolved = beca_core::config::load();
     let voice = &resolved.config.modules.voice;
-    let theme = resolved.theme.voice_theme();
+    let theme = convert_voice_theme(resolved.theme.voice_theme());
     let ui_texts = ui_texts_from_config(&voice.ui);
-    let respond_cfg = beca_ui::voice::RespondConfig {
+    let respond_cfg = crate::voice::RespondConfig {
         tts_command: voice.tts_command.clone(),
     };
     let mut respond = voice.respond;
@@ -230,11 +259,11 @@ fn run_quick_session(args: &[String]) -> Result<()> {
             _ => {}
         }
     }
-    let out_path = out.unwrap_or_else(beca_ui::voice::default_output_path);
+    let out_path = out.unwrap_or_else(crate::voice::default_output_path);
     if respond {
         ensure_ai_resident()?;
     }
-    beca_ui::voice::quick::run_quick(
+    crate::voice::quick::run_quick(
         &out_path,
         &voice.daemon_url,
         respond,
@@ -257,8 +286,8 @@ fn run_voice_quick(args: &[String]) -> Result<()> {
         let msw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         queue.borrow_mut().push_back(msw.clone());
 
-        beca_ui::ui_loader::set_custom_event_loop(move || {
-            beca_layer_shell::run_quick_layer_shell(msw.clone())
+        beca_ui::host::set_custom_event_loop(move || {
+            crate::layer_shell::run_quick_layer_shell(msw.clone())
         });
         unsafe { std::env::set_var("BECA_VOICE_LAYER_SHELL", "1") };
         let r = run_quick_session(args);
@@ -310,15 +339,15 @@ fn run_voice_quick(args: &[String]) -> Result<()> {
 fn run_converse_session(_args: &[String]) -> Result<()> {
     let resolved = beca_core::config::load();
     let voice = &resolved.config.modules.voice;
-    let theme = resolved.theme.voice_theme();
-    let respond_cfg = beca_ui::voice::RespondConfig {
+    let theme = convert_voice_theme(resolved.theme.voice_theme());
+    let respond_cfg = crate::voice::RespondConfig {
         tts_command: voice.tts_command.clone(),
     };
     let base_url = voice.daemon_url.clone();
     if voice.respond {
         ensure_ai_resident()?;
     }
-    beca_ui::voice::run_conversation(&base_url, respond_cfg, theme).map_err(|e| anyhow::anyhow!(e))
+    crate::voice::run_conversation(&base_url, respond_cfg, theme).map_err(|e| anyhow::anyhow!(e))
 }
 
 fn run_voice_converse(args: &[String]) -> Result<()> {
@@ -333,8 +362,8 @@ fn run_voice_converse(args: &[String]) -> Result<()> {
         let msw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         queue.borrow_mut().push_back(msw.clone());
 
-        beca_ui::ui_loader::set_custom_event_loop(move || {
-            beca_layer_shell::run_orb_layer_shell(msw.clone())
+        beca_ui::host::set_custom_event_loop(move || {
+            crate::layer_shell::run_orb_layer_shell(msw.clone())
         });
         unsafe { std::env::set_var("BECA_VOICE_LAYER_SHELL", "1") };
         let r = run_converse_session(args);
@@ -382,19 +411,19 @@ fn run_voice_converse(args: &[String]) -> Result<()> {
 
 fn wake_options_from_voice(
     voice: &beca_core::config::VoiceModuleConfig,
-) -> beca_ui::voice::WakeOptions {
-    beca_ui::voice::WakeOptions::new(
+) -> crate::voice::WakeOptions {
+    crate::voice::WakeOptions::new(
         voice.daemon_url.clone(),
         voice.wake.phrase.clone(),
         voice.wake.aliases.clone(),
     )
 }
 
-fn run_wake_reply_session(event: beca_ui::voice::WakeEvent) {
+fn run_wake_reply_session(event: crate::voice::WakeEvent) {
     let resolved = beca_core::config::load();
     let voice = &resolved.config.modules.voice;
-    let theme = resolved.theme.voice_theme();
-    let respond_cfg = beca_ui::voice::RespondConfig {
+    let theme = convert_voice_theme(resolved.theme.voice_theme());
+    let respond_cfg = crate::voice::RespondConfig {
         tts_command: voice.tts_command.clone(),
     };
     let question = if event.question.trim().is_empty() {
@@ -403,7 +432,7 @@ fn run_wake_reply_session(event: beca_ui::voice::WakeEvent) {
         Some(event.question)
     };
     if let Err(e) = ensure_ai_resident().and_then(|_| {
-        beca_ui::voice::run_wake_reply(
+        crate::voice::run_wake_reply(
             &voice.daemon_url,
             respond_cfg,
             theme,
@@ -417,8 +446,8 @@ fn run_wake_reply_session(event: beca_ui::voice::WakeEvent) {
 }
 
 fn apply_wake_setting(
-    shared: &beca_ui::voice::WakeShared,
-    options: &std::sync::Arc<std::sync::Mutex<beca_ui::voice::WakeOptions>>,
+    shared: &crate::voice::WakeShared,
+    options: &std::sync::Arc<std::sync::Mutex<crate::voice::WakeOptions>>,
     enable: bool,
 ) {
     if let Err(e) = beca_core::config::set_voice_wake_enabled(enable) {
@@ -447,19 +476,16 @@ pub fn serve() -> Result<()> {
 
     let resolved = beca_core::config::load();
     let voice = &resolved.config.modules.voice;
-    let wake_shared = beca_ui::voice::WakeShared::new(voice.wake.enabled);
+    let wake_shared = crate::voice::WakeShared::new(voice.wake.enabled);
     let wake_options = Arc::new(std::sync::Mutex::new(wake_options_from_voice(voice)));
-    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<beca_ui::voice::WakeEvent>();
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<crate::voice::WakeEvent>();
     let wake_paused = wake_shared.paused.clone();
     let wake_shared_thread = wake_shared.clone();
-    let _wake_listener = beca_ui::voice::spawn_wake_listener(
-        wake_shared_thread,
-        wake_options.clone(),
-        move |event| {
+    let _wake_listener =
+        crate::voice::spawn_wake_listener(wake_shared_thread, wake_options.clone(), move |event| {
             wake_paused.store(true, Ordering::SeqCst);
             let _ = wake_tx.send(event);
-        },
-    );
+        });
     eprintln!(
         "[beca voice] wake listener {}",
         if voice.wake.enabled {
@@ -468,22 +494,6 @@ pub fn serve() -> Result<()> {
             "disabled"
         }
     );
-
-    let mut ui_defs: std::collections::HashMap<String, slint_interpreter::ComponentDefinition> =
-        std::collections::HashMap::new();
-
-    let t_warm = std::time::Instant::now();
-    match beca_ui::ui_loader::compile_component("VoiceCaptureWindow") {
-        Ok(def) => {
-            ui_defs.insert("VoiceCaptureWindow".to_string(), def.clone());
-            beca_ui::ui_loader::set_preloaded_component("VoiceCaptureWindow", def);
-            eprintln!("[beca voice][timing] ui prewarm in {:?}", t_warm.elapsed());
-        }
-        Err(e) => eprintln!("[beca voice] ui prewarm failed: {e}"),
-    }
-    if let Err(e) = beca_ui::ui_loader::compile_component("ConversationOrb") {
-        eprintln!("[beca voice] orb prewarm failed: {e}");
-    }
 
     let running = Arc::new(AtomicBool::new(true));
     while running.load(Ordering::Relaxed) {
@@ -566,22 +576,6 @@ pub fn serve() -> Result<()> {
                 let _ = writeln!(writer, "{resp}");
                 let _ = writer.flush();
 
-                if !ui_defs.contains_key(component) {
-                    match beca_ui::ui_loader::compile_component(component) {
-                        Ok(def) => {
-                            ui_defs.insert(component.to_string(), def);
-                        }
-                        Err(e) => {
-                            eprintln!("[beca voice] compile {component} failed: {e}");
-                        }
-                    }
-                }
-                if let Some(def) = ui_defs.get(component).cloned() {
-                    beca_ui::ui_loader::set_preloaded_component(component, def);
-                    eprintln!("[beca voice] preloaded set for {component}");
-                } else {
-                    eprintln!("[beca voice] no preloaded def available for {component}");
-                }
                 wake_shared.paused.store(true, Ordering::SeqCst);
                 unsafe { std::env::set_var("BECA_VOICE_COMPONENT", component) };
                 if let Err(e) = run_voice_session(&[]) {
@@ -600,7 +594,6 @@ pub fn serve() -> Result<()> {
         }
     }
     wake_shared.stop.store(true, Ordering::SeqCst);
-    beca_ui::ui_loader::clear_preloaded_component();
     let _ = std::fs::remove_file(&path);
     Ok(())
 }
@@ -675,9 +668,9 @@ pub fn dispatch(action: &str, args: &[String]) -> Result<()> {
         "transcribe" => {
             let resolved = beca_core::config::load();
             let voice = &resolved.config.modules.voice;
-            let theme = resolved.theme.voice_theme();
+            let theme = convert_voice_theme(resolved.theme.voice_theme());
             let ui_texts = ui_texts_from_config(&voice.ui);
-            let respond_cfg = beca_ui::voice::RespondConfig {
+            let respond_cfg = crate::voice::RespondConfig {
                 tts_command: voice.tts_command.clone(),
             };
             let mut input: Option<PathBuf> = None;
@@ -698,14 +691,14 @@ pub fn dispatch(action: &str, args: &[String]) -> Result<()> {
             let Some(input) = input else {
                 bail!("voice:transcribe requires -i <wav>");
             };
-            let vc_args = beca_ui::voice::Args {
+            let vc_args = crate::voice::Args {
                 output: None,
                 input: Some(input),
                 run: None,
                 hold: false,
                 respond: false,
             };
-            beca_ui::voice::run_configured(
+            crate::voice::run_configured(
                 vc_args,
                 theme,
                 ui_texts,

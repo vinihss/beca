@@ -2,6 +2,14 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 pub fn run_script(script: &str, args: &[String]) -> Result<()> {
+    run_script_with(script, args, |_, _| Ok(()))
+}
+
+pub fn run_script_with(
+    script: &str,
+    args: &[String],
+    setup: impl FnOnce(&mlua::Lua, &mlua::Table) -> mlua::Result<()>,
+) -> Result<()> {
     let path = Path::new(script);
     let code = if path.is_file() {
         std::fs::read_to_string(path)
@@ -24,7 +32,9 @@ pub fn run_script(script: &str, args: &[String]) -> Result<()> {
     };
 
     let lua = mlua::Lua::new();
-    crate::lua::bridge::install_beca_base(&lua).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let beca =
+        crate::lua::bridge::install_beca_base(&lua).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    setup(&lua, &beca).map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     let arg_tbl = lua
         .create_table()

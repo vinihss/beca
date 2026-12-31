@@ -35,7 +35,6 @@ pub fn hyprland_socket_paths() -> Value {
 
 /// Invalidates UI/app caches and restarts supervised modules.
 pub fn config_reload() -> Value {
-    beca_ui::ui_loader::invalidate_cache();
     beca_apps::reload_index();
     beca_apps::clear_icon_cache();
 

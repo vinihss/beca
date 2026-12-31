@@ -19,10 +19,10 @@ export component ListWindow inherits Window {
     Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.card-bg;
-        border-radius: Theme.radius;
+        background: Theme.m3-surface-container;
+        border-radius: Theme.m3-shape-md;
         border-width: 1px;
-        border-color: Theme.card-border;
+        border-color: Theme.m3-outline-variant;
 
         VerticalLayout {
             padding: 16px;
@@ -30,7 +30,7 @@ export component ListWindow inherits Window {
 
             Text {
                 text: root.window-title;
-                color: Theme.text-strong;
+                color: Theme.m3-on-surface;
                 font-size: 18px;
                 font-weight: 700;
             }
@@ -39,10 +39,10 @@ export component ListWindow inherits Window {
             Rectangle {
                 width: 100%;
                 height: 36px;
-                background: Theme.surface-alt;
-                border-radius: Theme.radius;
+                background: Theme.m3-surface-container-high;
+                border-radius: Theme.m3-shape-md;
                 border-width: 1px;
-                border-color: Theme.border;
+                border-color: Theme.m3-outline-variant;
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -59,7 +59,7 @@ export component ListWindow inherits Window {
                         horizontal-stretch: 1;
                         height: 100%;
                         vertical-alignment: center;
-                        color: Theme.text-main;
+                        color: Theme.m3-on-surface;
                         font-size: 13px;
                         edited => {
                             root.search-changed(search-input.text);
@@ -83,7 +83,7 @@ export component ListWindow inherits Window {
                     padding: 4px;
                     Text {
                         text: root.items-text;
-                        color: Theme.text-main;
+                        color: Theme.m3-on-surface;
                         font-size: 14px;
                         wrap: word-wrap;
                     }

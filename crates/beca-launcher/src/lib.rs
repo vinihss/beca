@@ -21,7 +21,8 @@ use std::{
 };
 
 use beca_layer_shell::LauncherAction;
-use beca_ui::{AppEntry, SearchWindow, voice::MicCapture};
+use beca_ui::{AppEntry, SearchWindow};
+use beca_voice::{MicCapture, play_start_sound, play_stop_sound};
 
 const EMBEDDED_LAUNCHER: &str = include_str!("../../../scripts/launcher.lua");
 
@@ -272,6 +273,7 @@ fn run_launcher(resident: bool) -> Result<()> {
 
     let lua = Lua::new();
     let beca = beca_core::lua::bridge::install_beca_base(&lua).map_err(lua_err)?;
+    beca_voice::install_lua(&lua, &beca).map_err(lua_err)?;
     let search_slot: Rc<RefCell<Option<Table>>> = Rc::new(RefCell::new(None));
 
     let apps: Table = beca.get("apps").map_err(lua_err)?;
@@ -520,7 +522,7 @@ fn run_launcher(resident: bool) -> Result<()> {
                 match result {
                     Ok(recorder) => {
                         eprintln!("[launcher] microphone started");
-                        beca_ui::voice::play_start_sound();
+                        play_start_sound();
                         show_alert("Microfone", "Gravando. Fale agora...", 1200);
                         *mic_capture.borrow_mut() = Some(recorder);
                         if let Some(w) = weak.upgrade() {
@@ -598,7 +600,7 @@ fn run_launcher(resident: bool) -> Result<()> {
                         {
                             auto_stop.store(false, Ordering::SeqCst);
                             eprintln!("[launcher] voice endpoint detected");
-                            beca_ui::voice::play_stop_sound();
+                            play_stop_sound();
                             w.invoke_voice_requested();
                         }
                     }

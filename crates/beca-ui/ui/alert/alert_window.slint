@@ -4,7 +4,7 @@ export component AlertWindow inherits Window {
     in property <string> title-text: "Beca";
     in property <string> message-text: "";
     in property <duration> timeout: 5s;
-    in property <brush> accent-color: Theme.accent;
+    in property <brush> accent-color: Theme.m3-primary;
 
     callback dismiss();
 
@@ -24,8 +24,8 @@ export component AlertWindow inherits Window {
         y: 0;
         width: root.width;
         height: root.height - 8px;
-        background: Theme.card-bg;
-        border-radius: Theme.radius;
+        background: Theme.m3-surface-container;
+        border-radius: Theme.m3-shape-md;
 
         Rectangle {
             x: 12px;
@@ -45,14 +45,14 @@ export component AlertWindow inherits Window {
 
             Text {
                 text: root.title-text;
-                color: Theme.text-strong;
+                color: Theme.m3-on-surface;
                 font-size: 15px;
                 font-weight: 700;
             }
 
             Text {
                 text: root.message-text;
-                color: Theme.text-strong;
+                color: Theme.m3-on-surface;
                 font-size: 13px;
                 wrap: word-wrap;
                 vertical-stretch: 1;

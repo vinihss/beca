@@ -9,7 +9,7 @@
 ### 1.1 Estrutura atual (`beca-ui`)
 
 - `crates/beca-ui/ui/`: `theme.slint`, `library.slint`, `components/` (7), `bar/` (6), `search/`, `voice/` (5 janelas/componentes).
-- `crates/beca-ui/src/`: `theme.rs` (tokens + parse/aplicação tipada e via interpreter), `ui_loader.rs`, `voice/*`.
+- `crates/beca-ui/src/`: `theme.rs` (tokens + parse/aplicação tipada), `host.rs` (event loop tipado), `voice/{types,view}.rs` (motor de voz em `beca-voice`).
 - `library.slint` exporta hoje principalmente janelas (`Voice*`, `SearchWindow`, `BarWindow`); as primitivas de `components/` não formam um catálogo público estável.
 
 Componentes base existentes (`ui/components/`): `icon_button.slint`, `pill_button.slint`, `media_button.slint`, `desktop_button.slint`, `info_card.slint`, `waveform_view.slint`, `oscilloscope_view.slint`. Widgets mais específicos vivem em `ui/bar/`, `ui/search/`, `ui/voice/`.
@@ -21,7 +21,7 @@ Componentes base existentes (`ui/components/`): `icon_button.slint`, `pill_butto
 - `dark-mode` (bool), `radius` (length), `icon-font-family` (string).
 - Cores/brushes: `background`, `text-main`, `card-bg`, `card-border`, `surface`, `surface-alt`, `border`, `text-strong`, `accent`, `accent-success`, `accent-danger`, `recording`.
 
-Ponte Rust: `ThemeTokens` (default, derivação de `voice::VoiceTheme`, `apply_typed`/`apply_interpreter`) com fallback para cores inválidas (comportamento a preservar).
+Ponte Rust: `ThemeTokens` (default, derivação de `voice::VoiceTheme`, `apply_typed`) com fallback para cores inválidas (comportamento a preservar).
 
 **Lacunas observadas:**
 - Sobreposição/ambiguidade semântica: `background` vs `surface`, `text-main` vs `text-strong`, `card-bg` vs `surface`, `border` vs `card-border`; mistura de `color`/`brush` para conceitos similares.
@@ -314,6 +314,15 @@ Hipóteses a materializar como presets/temas no catálogo (D3). Valores exatos a
 - **Fase 3 (MVP inicial):** criado `crates/beca-ui-catalog` (bin `beca-ui-catalog`, workspace member) com `ui/catalog.slint` consumindo `beca-ui/ui/library.slint`; mostra foundations (amostras de roles/surfaces) e stories de estados das primitivas MVP + toggle de `dark-mode`.
 - **Verificação:** `cargo check -p beca-ui -p beca-ui-catalog` OK; `cargo test -p beca-ui --lib` → 18 passed. Avisos Slint pré-existentes (exports de componentes não-Window) permanecem.
 - **Desvios/pendências:** toggle do catálogo altera apenas `Theme.dark-mode` (sem troca completa de esquema light por preset derivado ainda); ícones no catálogo usam glyphs seguros (Material Symbols/vetores a integrar como asset/fonte); presets light/dark M3 completos, exports públicos adicionais e migração de padrões (bar/voice/launcher) ficam para iteração seguinte. Nenhuma stack reiniciada.
+
+## 11.7 Decisões de estrutura (30 dez 2026)
+
+- **D6 — UI codegen-only; hot-reload de dev adiado.** As janelas do shell devem usar o caminho tipado (`ui/rust_bindings.slint` → codegen) e `slint_interpreter` deve sair do caminho de produção. O hot-reload de desenvolvimento (compilar `.slint` de `~/.config/beca/ui` em runtime com cache por assinatura, só com `BECA_ENVIRONMENT=dev`) fica registrado como extensão futura: um backend `interpreter` atrás de uma camada de host em `beca-ui`. Em produção nunca houve override de UI (`$XDG_RUNTIME_DIR/beca/ui-embedded` é reescrito a partir do bundle embutido).
+- **Tokens:** `ui/theme.slint` usa os roles `m3-*` como fonte de verdade; os tokens legados (`background`, `card-bg`, `text-main`, `accent`, `radius`, …) são aliases derivados (`out property`) mantidos para compatibilidade e a ponte Rust (`ThemeTokens::apply_typed`) escreve nos roles M3. Novos tokens: `m3-success` (extensão), `m3-space-*`, `m3-type-*`, `m3-motion-*`.
+- **Status (Fase 4):** UI codegen-only ponta a ponta; `slint_interpreter` removido do workspace. `beca-ui/src/host.rs` concentra o event loop e `beca-ui/src/voice/view.rs` expõe `VoiceUi`/`VoiceUiWeak` sobre as janelas geradas.
+- **Status (Fase 5):** motor de voz movido para `beca-voice/src/voice/` (o `beca-ui` ficou com kit/host e o wrapper tipado); `search_window.slint` e `ai_history_window.slint` decompostos em subcomponentes sobre os tokens M3.
+- **Guardrail:** teste `no_hardcoded_hex_outside_theme_tokens` em `beca-ui` falha se surgir hex `#rrggbb` fora de `ui/theme.slint`.
+- **Plano de execução e fases restantes (codegen-only ponta a ponta, quebra de janelas monolíticas):** `docs/plans/estrutura-ui.md`.
 
 ## 12. Adoção Material 3 e protótipo no Figma
 

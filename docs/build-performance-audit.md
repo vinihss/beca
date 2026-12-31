@@ -1,5 +1,7 @@
 # Beca — Workspace and Build Performance Audit
 
+> **Nota histórica:** diagnóstico anterior à Fase 4/D6 (UI codegen-only). `slint-interpreter`, `ui_loader.rs` e o runtime dinâmico de `.slint` foram removidos do workspace.
+
 > Diagnóstico **read-only** realizado em 2026-11-23. A auditoria em si não modificou arquivos; `git status --short` antes e depois foi idêntico. Números marcados como **[medido]** vêm de `target/cargo-timings/cargo-timing.html`; os demais são **[estimado]** ou deduzidos de análise estática. Mudanças aplicadas depois da auditoria e suas medições estão na [§13](#13-aplicação-e-medições-2026-11-23).
 
 ## 1. Escopo e método

@@ -19,10 +19,10 @@ export component AiPromptWindow inherits Window {
     Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.card-bg.with-alpha(0.85);
+        background: Theme.m3-surface-container.with-alpha(0.85);
         border-radius: 12px;
         border-width: 1px;
-        border-color: Theme.card-border;
+        border-color: Theme.m3-outline-variant;
 
         // Status discreto (processando / executando ferramenta / respondendo)
         if root.status-text != "" : Text {
@@ -30,7 +30,7 @@ export component AiPromptWindow inherits Window {
             y: 3px;
             width: parent.width - 68px;
             text: "● " + root.status-text;
-            color: Theme.accent;
+            color: Theme.m3-primary;
             font-size: 10px;
             font-weight: 600;
             overflow: elide;
@@ -43,7 +43,7 @@ export component AiPromptWindow inherits Window {
             width: 40px;
             height: 4px;
             border-radius: 2px;
-            background: Theme.text-strong.with-alpha(0.25);
+            background: Theme.m3-on-surface.with-alpha(0.25);
         }
 
         // Input area
@@ -54,8 +54,8 @@ export component AiPromptWindow inherits Window {
             height: parent.height - 26px;
             border-radius: 8px;
             border-width: 1px;
-            border-color: Theme.card-border;
-            background: Theme.surface-alt;
+            border-color: Theme.m3-outline-variant;
+            background: Theme.m3-surface-container-high;
             clip: true;
 
             prompt-input := TextInput {
@@ -64,7 +64,7 @@ export component AiPromptWindow inherits Window {
                 width: parent.width - 20px;
                 height: parent.height - 16px;
                 text <=> root.query;
-                color: Theme.text-main;
+                color: Theme.m3-on-surface;
                 font-size: 14px;
                 wrap: word-wrap;
                 single-line: false;
@@ -88,7 +88,7 @@ export component AiPromptWindow inherits Window {
                 y: 8px;
                 width: parent.width - 20px;
                 text: "Fale com o agente...";
-                color: Theme.text-strong.with-alpha(0.45);
+                color: Theme.m3-on-surface.with-alpha(0.45);
                 font-size: 14px;
                 vertical-alignment: top;
             }
@@ -101,7 +101,7 @@ export component AiPromptWindow inherits Window {
             height: 36px;
             border-radius: 18px;
             border-width: 1px;
-            border-color: Theme.card-border;
+            border-color: Theme.m3-outline-variant;
             background: Theme.m3-secondary-container;
 
             Text {

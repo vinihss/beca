@@ -29,7 +29,6 @@ version = "0.1.0"
 anyhow = "1"
 slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit-wayland", "renderer-software", "compat-1-2"] }
 slint-build = "1.18.1"
-slint-interpreter = { version = "1.18.1", default-features = false, features = ["std", "backend-winit-wayland", "renderer-software", "compat-1-2"] }
 cpal = "0.15"
 clap = { version = "4", features = ["derive", "env"] }
 hound = "3.5"

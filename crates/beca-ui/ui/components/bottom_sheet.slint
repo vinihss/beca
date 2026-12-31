@@ -14,7 +14,7 @@ export component M3BottomSheet inherits Rectangle {
 
     if root.modal : Rectangle {
         width: 100%; height: 100%;
-        background: #000000; opacity: 0.32;
+        background: Theme.m3-scrim; opacity: 0.32;
         TouchArea { clicked => { root.open = false; root.dismissed(); } }
     }
 

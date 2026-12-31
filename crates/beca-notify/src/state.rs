@@ -47,6 +47,7 @@ impl NotifyState {
         self.inner.lock().unwrap().dnd
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn push_notification(
         &self,
         app_name: String,
@@ -63,19 +64,19 @@ impl NotifyState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        if replaces_id > 0 {
-            if let Some(item) = g.active.iter_mut().find(|n| n.id == replaces_id) {
-                item.app_name = app_name;
-                item.app_icon = app_icon;
-                item.summary = summary;
-                item.body = body;
-                item.actions = actions;
-                item.urgency = urgency;
-                item.timestamp = now;
-                item.expire_timeout_ms = expire_timeout_ms;
-                let item = item.clone();
-                return (item, true);
-            }
+        if replaces_id > 0
+            && let Some(item) = g.active.iter_mut().find(|n| n.id == replaces_id)
+        {
+            item.app_name = app_name;
+            item.app_icon = app_icon;
+            item.summary = summary;
+            item.body = body;
+            item.actions = actions;
+            item.urgency = urgency;
+            item.timestamp = now;
+            item.expire_timeout_ms = expire_timeout_ms;
+            let item = item.clone();
+            return (item, true);
         }
         let id = g.next_id.max(1);
         g.next_id = id.saturating_add(1);

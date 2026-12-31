@@ -1,6 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { AiMessage, AiTool } from "ai_types.slint";
+import { AiHistoryHeader } from "ai_history_header.slint";
+import { AiHistoryTabs } from "ai_history_tabs.slint";
+import { AiHistoryConfirm } from "ai_history_confirm.slint";
+import { AiHistoryQuestion } from "ai_history_question.slint";
+import { AiHistoryMessages } from "ai_history_messages.slint";
 
 export component AiHistoryWindow inherits Window {
     title: "beca";
@@ -41,176 +46,16 @@ export component AiHistoryWindow inherits Window {
         padding: 0px;
         spacing: 6px;
 
-        // Barra de título
-        Rectangle {
-            height: 56px;
-            background: Theme.card-bg.with-alpha(0.55);
-            border-radius: 12px;
-
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 8px;
-
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 2px;
-
-                    Text {
-                        text: "Histórico — IA";
-                        color: Theme.text-strong;
-                        font-size: 15px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
-
-                    Text {
-                        text: root.session-id;
-                        color: Theme.text-strong.with-alpha(0.65);
-                        font-size: 11px;
-                        overflow: elide;
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 6px;
-
-                    // Nova sessão
-                    Rectangle {
-                        width: 90px;
-                        height: 32px;
-                        horizontal-stretch: 0;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Theme.card-border;
-                        background: new-session-touch.has-hover ? Theme.surface-alt : Theme.surface;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "Nova sessão";
-                            color: Theme.text-main;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-
-                        new-session-touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.new_session_requested(); }
-                        }
-                    }
-
-                    // Configuração do chat
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        horizontal-stretch: 0;
-                        border-radius: 16px;
-                        background: config-touch.has-hover ? Theme.surface-alt : transparent;
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "⚙";
-                            color: Theme.text-main;
-                            font-size: 16px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        config-touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.config_requested(); }
-                        }
-                    }
-
-                    // Fechar
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        horizontal-stretch: 0;
-                        border-radius: 16px;
-                        background: close-touch.has-hover ? Theme.surface-alt : transparent;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "×";
-                            color: Theme.text-main;
-                            font-size: 18px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-
-                        close-touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.close_requested(); }
-                        }
-                    }
-                }
-            }
+        AiHistoryHeader {
+            session-id: root.session-id;
+            new-session-requested => { root.new_session_requested(); }
+            config-requested => { root.config_requested(); }
+            close-requested => { root.close_requested(); }
         }
 
-        // Tabs de navegação
-        HorizontalLayout {
-            height: 36px;
-            spacing: 0;
-
-            Rectangle {
-                width: 50%;
-                background: root.active-tab == "conversa" ? Theme.accent.with-alpha(0.20) : transparent;
-                border-radius: 8px;
-                HorizontalLayout {
-                    width: 100%;
-                    height: 100%;
-                    padding: 4px;
-                    spacing: 6px;
-                    Text {
-                        text: "Conversa";
-                        color: root.active-tab == "conversa" ? Theme.accent : Theme.text-main.with-alpha(0.70);
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    tab-conversa := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.tab_selected("conversa"); }
-                    }
-                }
-            }
-
-            Rectangle {
-                width: 50%;
-                background: root.active-tab == "historico" ? Theme.accent.with-alpha(0.20) : transparent;
-                border-radius: 8px;
-                HorizontalLayout {
-                    width: 100%;
-                    height: 100%;
-                    padding: 4px;
-                    spacing: 6px;
-                    Text {
-                        text: "Histórico";
-                        color: root.active-tab == "historico" ? Theme.accent : Theme.text-main.with-alpha(0.70);
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    tab-historico := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.tab_selected("historico"); }
-                    }
-                }
-            }
+        AiHistoryTabs {
+            active-tab: root.active-tab;
+            tab-selected(tab) => { root.tab_selected(tab); }
         }
 
         // Status discreto
@@ -222,7 +67,7 @@ export component AiHistoryWindow inherits Window {
 
             Text {
                 text: "●";
-                color: Theme.accent;
+                color: Theme.m3-primary;
                 font-size: 11px;
                 vertical-alignment: center;
             }
@@ -230,7 +75,7 @@ export component AiHistoryWindow inherits Window {
             Text {
                 horizontal-stretch: 1;
                 text: root.status-text;
-                color: Theme.accent;
+                color: Theme.m3-primary;
                 font-size: 12px;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -238,217 +83,29 @@ export component AiHistoryWindow inherits Window {
             }
         }
 
-        // Confirmação de ferramenta
-        if root.confirming : Rectangle {
-            height: 96px;
-            background: Theme.accent.with-alpha(0.16);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.accent;
-
-            VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
-
-                Text {
-                    text: "Confirmar ferramenta?";
-                    color: Theme.text-strong;
-                    font-size: 12px;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-
-                Text {
-                    text: root.confirm-text;
-                    color: Theme.text-main;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    vertical-stretch: 1;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Rectangle {
-                        height: 26px;
-                        horizontal-stretch: 1;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.accent;
-                        background: allow-touch.has-hover ? Theme.accent.with-alpha(0.35) : Theme.surface;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "Permitir";
-                            color: Theme.text-strong;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-
-                        allow-touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.confirm_allow(); }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 26px;
-                        horizontal-stretch: 1;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.card-border;
-                        background: deny-touch.has-hover ? Theme.surface-alt : Theme.surface;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "Negar";
-                            color: Theme.text-main;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-
-                        deny-touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.confirm_deny(); }
-                        }
-                    }
-                }
-            }
+        if root.confirming : AiHistoryConfirm {
+            confirm-text: root.confirm-text;
+            confirm-allow => { root.confirm_allow(); }
+            confirm-deny => { root.confirm_deny(); }
         }
 
-        // Pergunta do agente
-        if root.asking : Rectangle {
-            height: 116px + root.question-options.length * 30px;
-            background: Theme.accent.with-alpha(0.16);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.accent;
-
-            VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
-
-                Text {
-                    text: "Pergunta do agente";
-                    color: Theme.text-strong;
-                    font-size: 12px;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-
-                Text {
-                    text: root.question-text;
-                    color: Theme.text-main;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-
-                for option in root.question-options : Rectangle {
-                    height: 26px;
-                    border-radius: 6px;
-                    border-width: 1px;
-                    border-color: Theme.accent;
-                    background: Theme.surface;
-
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: option;
-                        color: Theme.text-strong;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.question_answer(option); }
-                    }
-                }
-
-                Text {
-                    text: "Clique numa opção ou digite a resposta no prompt.";
-                    color: Theme.text-strong.with-alpha(0.70);
-                    font-size: 10px;
-                    overflow: elide;
-                }
-            }
+        if root.asking : AiHistoryQuestion {
+            question-text: root.question-text;
+            question-options: root.question-options;
+            question-answer(option) => { root.question_answer(option); }
         }
 
-        // Área de conteúdo (conversa ou histórico)
-        if root.active-tab == "conversa" : Rectangle {
-            vertical-stretch: 1;
-            background: Theme.card-bg.with-alpha(0.55);
-            border-radius: 12px;
-            clip: true;
-
-            if root.messages.length == 0 : Text {
-                x: 10px;
-                y: 10px;
-                text: "Nenhuma conversa nesta sessão.";
-                color: Theme.text-strong.with-alpha(0.65);
-                font-size: 14px;
-            }
-
-            if root.messages.length > 0 : ScrollView {
-                width: 100%;
-                height: 100%;
-                content-height: root.messages-height;
-
-                for message[idx] in root.messages : Rectangle {
-                    y: root.message-offsets[idx] * 1px;
-                    height: root.message-heights[idx] * 1px;
-                    width: parent.width;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 2px;
-                        padding-bottom: 2px;
-                        spacing: 6px;
-
-                        Text {
-                            width: 46px;
-                            text: message.role == "user"
-                                ? "Você"
-                                : (message.role == "tool" ? "tool" : "Agente");
-                            color: message.role == "user"
-                                ? Theme.accent
-                                : Theme.text-strong.with-alpha(0.60);
-                            font-size: 11px;
-                            font-weight: 700;
-                        }
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: message.content;
-                            color: message.streaming && root.busy
-                                ? Theme.accent
-                                : (message.role == "user" ? Theme.text-strong : Theme.text-main);
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-            }
+        if root.active-tab == "conversa" : AiHistoryMessages {
+            messages: root.messages;
+            busy: root.busy;
+            message-offsets: root.message-offsets;
+            message-heights: root.message-heights;
+            messages-height: root.messages-height;
         }
 
         if root.active-tab == "historico" : Rectangle {
             vertical-stretch: 1;
-            background: Theme.card-bg.with-alpha(0.55);
+            background: Theme.m3-surface-container.with-alpha(0.55);
             border-radius: 12px;
             clip: true;
 
@@ -459,7 +116,7 @@ export component AiHistoryWindow inherits Window {
                     x: 10px;
                     y: 10px;
                     text: "Histórico da sessão: \{root.session-id}";
-                    color: Theme.text-main;
+                    color: Theme.m3-on-surface;
                     font-size: 13px;
                 }
             }

@@ -3,10 +3,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
+use slint::ComponentHandle;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
-use slint_interpreter::Value;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
@@ -173,31 +173,22 @@ pub fn run_alert(options: &AlertOptions) -> Result<(), String> {
     let msw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     queue.borrow_mut().push_back(msw.clone());
 
-    let app = beca_ui::ui_loader::create("AlertWindow")?;
-    let set = |name: &str, value: Value| -> Result<(), String> {
-        app.set_property(name, value)
-            .map_err(|e| format!("set {name}: {e}"))
-    };
-    set("title-text", Value::String(options.title.clone().into()))?;
-    set(
-        "message-text",
-        Value::String(options.message.clone().into()),
-    )?;
-    set("timeout", Value::Number(options.timeout_ms as f64))?;
+    let app = beca_ui::AlertWindow::new().map_err(|e| format!("create AlertWindow: {e}"))?;
+    app.set_title_text(options.title.clone().into());
+    app.set_message_text(options.message.clone().into());
+    app.set_timeout(options.timeout_ms as i64);
     if let Some(accent) = options.accent {
-        set("accent-color", Value::Brush(accent.into()))?;
+        app.set_accent_color(accent.into());
     }
     let theme = beca_core::config::load().theme.voice_theme();
-    beca_ui::ui_loader::apply_theme_global(&app, &theme);
-    app.set_callback("dismiss", |_| {
-        let _ = slint::quit_event_loop();
-        Value::Void
-    })
-    .map_err(|e| format!("set dismiss callback: {e}"))?;
+    beca_ui::theme::apply_voice_theme_typed(&app.global::<beca_ui::Theme>(), &theme);
+    app.on_dismiss(|| {
+        beca_ui::host::quit_event_loop();
+    });
 
-    beca_ui::ui_loader::set_custom_event_loop(move || run_alert_surface(msw.clone()));
-    beca_ui::ui_loader::show(&app)?;
-    beca_ui::ui_loader::run_event_loop()
+    beca_ui::host::set_custom_event_loop(move || run_alert_surface(msw.clone()));
+    app.show().map_err(|e| format!("show AlertWindow: {e}"))?;
+    beca_ui::host::run_event_loop()
 }
 
 fn run_alert_surface(window: Rc<MinimalSoftwareWindow>) -> Result<(), String> {

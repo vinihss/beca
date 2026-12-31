@@ -17,7 +17,6 @@ Configuração aplicada no `Cargo.toml` raiz:
 [workspace.dependencies]
 anyhow = "1"
 slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit-wayland", "renderer-software", "compat-1-2"] }
-slint-interpreter = { version = "1.18.1", default-features = false, features = ["std", "backend-winit-wayland", "renderer-software", "compat-1-2"] }
 
 [profile.dev]
 opt-level = 1
@@ -40,15 +39,17 @@ debug = 2
 
 Para depurar com símbolos completos: `cargo build --profile debugging -p beca-cli`.
 
-## 2. Por que `slint` **e** `slint-interpreter`
+## 2. Features do `slint` (e saída do `slint-interpreter`)
 
-Ambos os crates 1.18.1 declaram `backend-default` nos defaults, que vira `i-slint-backend-selector/default` = `backend-winit` = X11 **+** Wayland. Se só `slint` for alterado, o interpreter reativa o custo por unificação de features. O `slint-interpreter` também não inclui `std` no default, por isso `std` está explícito nas duas declarações.
+`slint` 1.18.1 declara `backend-default` nos defaults, que vira `i-slint-backend-selector/default` = `backend-winit` = X11 **+** Wayland; por isso `std` e as features são explícitas.
+
+O `slint-interpreter` foi removido do workspace na Fase 4 (UI codegen-only, D6 em `docs/ui-design-system.md`): não há mais `ui_loader.rs` nem hot-reload de `.slint` em produção.
 
 Removidos do grafo com essa mudança: `renderer-femtovg`/`glutin`, `accessibility`/`accesskit`, `system-tray`. O `Cargo.lock` perdeu 427 linhas.
 
 **Não removidos:** `x11rb` e `zbus` continuam presentes. Eles não vêm das features desligadas: `i-slint-backend-winit` declara `zbus` como dependência não opcional no Linux, e `arboard` traz `x11rb` incondicionalmente em Unix. Enquanto o backend winit for necessário (catálogo, painel, janelas fallback), esse custo permanece. Também permanecem as versões próprias 0.18/0.31 de `smithay-client-toolkit`/`wayland-client`, convivendo com as do Slint.
 
-`slint-interpreter` **não** pode sair: `beca-ui/src/ui_loader.rs` e `beca-core/src/lua/bridge.rs` dependem dele para carregar `.slint` por XDG sem recompilar.
+O hot-reload de `.slint` em desenvolvimento (`BECA_ENVIRONMENT=dev`) fica como extensão futura atrás de um backend de host em `beca-ui`.
 
 ## 3. Medições
 
@@ -112,6 +113,6 @@ Não foi feita validação visual interativa das janelas (launcher/voz/catálogo
 ## 6. Decisões fechadas
 
 - Não mexer na pilha Wayland duplicada nem separar crates de `beca-ui` sem novo diagnóstico.
-- Não remover `slint-interpreter` nem o runtime dinâmico de `.slint`.
+- `slint-interpreter` saiu do workspace (D6); hot-reload de dev fica adiado como backend de host opcional.
 - Não aumentar `jobs`, não instalar sccache, não usar `cargo clean` como passo padrão.
 - Não aplicar `lto=full` no perfil padrão; apenas via `--config` no packaging.

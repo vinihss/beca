@@ -20,7 +20,7 @@ export component M3Dialog inherits Rectangle {
     // scrim
     Rectangle {
         width: 100%; height: 100%;
-        background: #000000;
+        background: Theme.m3-scrim;
         opacity: 0.32;
         TouchArea { clicked => { if (root.show-dismiss) { root.open = false; root.dismissed(); } } }
     }
@@ -32,7 +32,7 @@ export component M3Dialog inherits Rectangle {
         background: Theme.m3-surface-container-high;
         border-radius: 28px;
         drop-shadow-blur: 12px;
-        drop-shadow-color: #00000050;
+        drop-shadow-color: Theme.m3-scrim.with-alpha(0.31);
 
         VerticalLayout {
             padding: 24px;

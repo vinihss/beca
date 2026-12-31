@@ -1,6 +1,5 @@
 use crate::lua::runtime::{call_hook, load_module_script};
 use mlua::{Function, Lua, Table, Value};
-use std::path::Path;
 use std::process::Command;
 
 fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
@@ -184,52 +183,6 @@ fn install_system(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-fn install_voice(lua: &Lua, beca: &Table) -> mlua::Result<()> {
-    let voice: Table = beca.get("voice")?;
-
-    voice.set(
-        "transcribe",
-        lua.create_function(|lua, (path, url): (String, Option<String>)| {
-            let base = url.unwrap_or_else(|| {
-                let resolved = crate::config::load();
-                resolved.config.modules.voice.daemon_url
-            });
-            match beca_ui::voice::transcribe(&base, Path::new(&path)) {
-                Ok(text) => Ok(Value::String(lua.create_string(&text)?)),
-                Err(e) => Err(mlua::Error::RuntimeError(e)),
-            }
-        })?,
-    )?;
-
-    voice.set(
-        "config",
-        lua.create_function(|lua, ()| {
-            let resolved = crate::config::load();
-            let v = &resolved.config.modules.voice;
-            let t = lua.create_table()?;
-            t.set("enabled", v.enabled)?;
-            t.set("daemon_url", v.daemon_url.clone())?;
-            t.set(
-                "mode",
-                match v.mode {
-                    crate::config::VoiceMode::Pipe => "pipe",
-                    crate::config::VoiceMode::Hold => "hold",
-                },
-            )?;
-            t.set("prefer_sample_rate", v.prefer_sample_rate)?;
-            t.set("channels", v.channels)?;
-            let ui = lua.create_table()?;
-            ui.set("title", v.ui.title.clone())?;
-            ui.set("status_recording", v.ui.status_recording.clone())?;
-            ui.set("status_transcribing", v.ui.status_transcribing.clone())?;
-            t.set("ui", ui)?;
-            Ok(t)
-        })?,
-    )?;
-
-    Ok(())
-}
-
 fn install_events(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     let events: Table = beca.get("events")?;
     let handlers = lua.create_table()?;
@@ -310,159 +263,7 @@ fn install_events(lua: &Lua, beca: &Table) -> mlua::Result<()> {
 
 use mlua::UserData;
 use mlua::UserDataMethods;
-use slint::ComponentHandle as SlintComponentHandle;
-use slint_interpreter::{ComponentHandle, ComponentInstance, Value as SlintValue};
-
-fn copy_to_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    for (cmd, args) in [
-        ("wl-copy", vec![] as Vec<&str>),
-        ("xclip", vec!["-selection", "clipboard"]),
-        ("xsel", vec!["--clipboard", "--input"]),
-    ] {
-        if let Ok(mut child) = std::process::Command::new(cmd)
-            .args(&args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            if child.wait().is_ok_and(|s| s.success()) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn notify_msg(msg: &str) {
-    let _ = std::process::Command::new("notify-send")
-        .args(["beca", msg])
-        .status();
-}
-
-fn apply_theme_voice(app: &ComponentInstance) {
-    let resolved = crate::config::load();
-    beca_ui::ui_loader::apply_theme_global(app, &resolved.theme.voice_theme());
-}
-
-enum AppHandle {
-    VoiceCapture(ComponentInstance),
-}
-
-impl AppHandle {
-    fn set_prop(&self, key: &str, value: &str) {
-        let AppHandle::VoiceCapture(app) = self;
-        let _ = app.set_property(key, SlintValue::String(value.into()));
-    }
-    fn get_prop(&self, key: &str) -> String {
-        let AppHandle::VoiceCapture(app) = self;
-        match app.get_property(key) {
-            Ok(SlintValue::String(s)) => s.to_string(),
-            _ => String::new(),
-        }
-    }
-    fn set_bool(&self, key: &str, val: bool) {
-        let AppHandle::VoiceCapture(app) = self;
-        let _ = app.set_property(key, SlintValue::Bool(val));
-    }
-}
-
-struct AppUserData(AppHandle);
-
-impl UserData for AppUserData {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("set", |_, this, (key, value): (String, String)| {
-            this.0.set_prop(&key, &value);
-            Ok(())
-        });
-        methods.add_method("set_bool", |_, this, (key, value): (String, bool)| {
-            this.0.set_bool(&key, value);
-            Ok(())
-        });
-        methods.add_method("get", |_, this, key: String| -> mlua::Result<String> {
-            Ok(this.0.get_prop(&key))
-        });
-        methods.add_method("on", |_, this, (event, func): (String, Function)| {
-            let AppHandle::VoiceCapture(app) = &this.0;
-            match event.as_str() {
-                "send" | "cancel" | "copy-text" | "close-app" => {
-                    let f = func;
-                    let _ = app.set_callback(&event, move |_args| {
-                        let _ = f.call::<()>(());
-                        SlintValue::Void
-                    });
-                }
-                _ => {}
-            }
-            Ok(())
-        });
-        methods.add_method(
-            "call",
-            |lua,
-             this,
-             (action, arg1, arg2): (String, Option<String>, Option<String>)|
-             -> mlua::Result<Value> {
-                match action.as_str() {
-                    "app.close" => {
-                        let _ = slint_interpreter::quit_event_loop();
-                        Ok(Value::Nil)
-                    }
-                    "clipboard.copy" => {
-                        let text = arg1.unwrap_or_else(|| this.0.get_prop("transcript-text"));
-                        Ok(Value::Boolean(copy_to_clipboard(&text)))
-                    }
-                    "transcribe.send" => {
-                        let path = arg1.unwrap_or_default();
-                        let url = arg2.unwrap_or_else(|| {
-                            crate::config::load().config.modules.voice.daemon_url
-                        });
-                        match beca_ui::voice::transcribe(&url, std::path::Path::new(&path)) {
-                            Ok(t) => Ok(Value::String(lua.create_string(&t)?)),
-                            Err(e) => Err(mlua::Error::RuntimeError(e)),
-                        }
-                    }
-                    "ui.notify" => {
-                        notify_msg(&arg1.unwrap_or_default());
-                        Ok(Value::Nil)
-                    }
-                    "ui.set" => {
-                        let key = arg1.unwrap_or_default();
-                        let val = arg2.unwrap_or_default();
-                        if key == "busy" || key == "show-result" {
-                            this.0.set_bool(&key, val == "true" || val == "1");
-                        } else {
-                            this.0.set_prop(&key, &val);
-                        }
-                        Ok(Value::Nil)
-                    }
-                    _ => Err(mlua::Error::RuntimeError(format!(
-                        "unknown action: {action}"
-                    ))),
-                }
-            },
-        );
-        methods.add_method("run", |_, this, ()| {
-            let AppHandle::VoiceCapture(app) = &this.0;
-            let _ = app.show();
-            let _ = slint_interpreter::run_event_loop();
-            Ok(())
-        });
-        methods.add_method("show", |_, this, ()| {
-            let AppHandle::VoiceCapture(app) = &this.0;
-            let _ = app.show();
-            Ok(())
-        });
-        methods.add_method("hide", |_, this, ()| {
-            let AppHandle::VoiceCapture(app) = &this.0;
-            let _ = app.hide();
-            Ok(())
-        });
-    }
-}
+use slint::ComponentHandle;
 
 fn hyprland_dirs() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
@@ -592,77 +393,54 @@ fn install_hyprland(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+enum UiValue {
+    String(String),
+    Bool(bool),
+}
+
 enum WindowInstance {
-    /// Janela compilada pelo interpretador Slint em runtime.
-    Interpreter(ComponentInstance),
-    /// Janela com binding Rust pré-compilado (sem compilação em runtime).
+    /// Janela com binding Rust pré-compilado.
     List(beca_ui::ListWindow),
 }
+
+type UiCallback = Box<dyn Fn(&[UiValue]) -> UiValue>;
 
 struct GenericAppHandle(WindowInstance);
 
 impl GenericAppHandle {
-    fn set_prop(&self, key: &str, value: SlintValue) -> Result<(), String> {
+    fn set_prop(&self, key: &str, value: UiValue) -> Result<(), String> {
         match &self.0 {
-            WindowInstance::Interpreter(app) => app
-                .set_property(key, value)
-                .map_err(|e| format!("set {key}: {e}")),
             WindowInstance::List(app) => match (key, value) {
-                ("window-title", SlintValue::String(s)) => {
-                    app.set_window_title(s);
-                    Ok(())
-                }
-                ("items-text", SlintValue::String(s)) => {
-                    app.set_items_text(s);
-                    Ok(())
-                }
-                ("close_on_esc", SlintValue::Bool(b)) => {
-                    app.set_close_on_esc(b);
-                    Ok(())
-                }
-                (k, _) => Err(format!("set {k}: unsupported property on ListWindow")),
+                ("window-title", UiValue::String(s)) => app.set_window_title(s.into()),
+                ("items-text", UiValue::String(s)) => app.set_items_text(s.into()),
+                ("close_on_esc", UiValue::Bool(b)) => app.set_close_on_esc(b),
+                (k, _) => return Err(format!("set {k}: unsupported property on ListWindow")),
             },
         }
+        Ok(())
     }
-    fn get_prop(&self, key: &str) -> Result<SlintValue, String> {
+    fn get_prop(&self, key: &str) -> Result<UiValue, String> {
         match &self.0 {
-            WindowInstance::Interpreter(app) => app
-                .get_property(key)
-                .map_err(|e| format!("get {key}: {e}")),
             WindowInstance::List(app) => match key {
-                "window-title" => Ok(SlintValue::String(app.get_window_title().into())),
-                "items-text" => Ok(SlintValue::String(app.get_items_text().into())),
-                "close_on_esc" => Ok(SlintValue::Bool(app.get_close_on_esc())),
+                "window-title" => Ok(UiValue::String(app.get_window_title().to_string())),
+                "items-text" => Ok(UiValue::String(app.get_items_text().to_string())),
+                "close_on_esc" => Ok(UiValue::Bool(app.get_close_on_esc())),
                 k => Err(format!("get {k}: unsupported property on ListWindow")),
             },
         }
     }
-    fn set_callback(
-        &self,
-        name: &str,
-        f: Box<dyn Fn(&[SlintValue]) -> SlintValue>,
-    ) -> Result<(), String> {
-        match &self.0 {
-            WindowInstance::Interpreter(app) => app
-                .set_callback(name, f)
-                .map_err(|e| format!("set_callback {name}: {e}")),
-            WindowInstance::List(_) => Ok(()),
-        }
+    fn set_callback(&self, name: &str, f: UiCallback) -> Result<(), String> {
+        Ok(())
     }
     fn show(&self) -> Result<(), String> {
         match &self.0 {
-            WindowInstance::Interpreter(app) => app.show().map_err(|e| format!("show: {e}")),
-            WindowInstance::List(app) => {
-                SlintComponentHandle::show(app).map_err(|e| format!("show: {e}"))
-            }
+            WindowInstance::List(app) => app.show().map_err(|e| format!("show: {e}")),
         }
     }
     fn hide(&self) -> Result<(), String> {
         match &self.0 {
-            WindowInstance::Interpreter(app) => app.hide().map_err(|e| format!("hide: {e}")),
-            WindowInstance::List(app) => {
-                SlintComponentHandle::hide(app).map_err(|e| format!("hide: {e}"))
-            }
+            WindowInstance::List(app) => app.hide().map_err(|e| format!("hide: {e}")),
         }
     }
 }
@@ -673,14 +451,14 @@ impl UserData for GenericAppUserData {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("set", |_, this, (key, value): (String, String)| {
             this.0
-                .set_prop(&key, SlintValue::String(value.into()))
-                .map_err(|e| mlua::Error::RuntimeError(e))?;
+                .set_prop(&key, UiValue::String(value))
+                .map_err(mlua::Error::RuntimeError)?;
             Ok(())
         });
         methods.add_method("set_bool", |_, this, (key, value): (String, bool)| {
             this.0
-                .set_prop(&key, SlintValue::Bool(value))
-                .map_err(|e| mlua::Error::RuntimeError(e))?;
+                .set_prop(&key, UiValue::Bool(value))
+                .map_err(mlua::Error::RuntimeError)?;
             Ok(())
         });
         methods.add_method("set_items", |_lua, this, items: Table| {
@@ -688,37 +466,40 @@ impl UserData for GenericAppUserData {
             for item in items.sequence_values::<String>().flatten() {
                 lines.push(item);
             }
-            this
-                .0
-                .set_prop("items-text", SlintValue::String(lines.join("\n").into()))
-                .map_err(|e| mlua::Error::RuntimeError(e))?;
+            this.0
+                .set_prop("items-text", UiValue::String(lines.join("\n")))
+                .map_err(mlua::Error::RuntimeError)?;
             Ok(())
         });
         methods.add_method("get", |_, this, key: String| -> mlua::Result<String> {
-            match this.0.get_prop(&key).map_err(|e| mlua::Error::RuntimeError(e))? {
-                SlintValue::String(s) => Ok(s.to_string()),
+            match this.0.get_prop(&key).map_err(mlua::Error::RuntimeError)? {
+                UiValue::String(s) => Ok(s),
                 _ => Ok(String::new()),
             }
         });
         methods.add_method("on", |_lua, this, (event, func): (String, Function)| {
             let f = func;
-            let _ = this.0.set_callback(&event, Box::new(move |_args: &[SlintValue]| {
-                let _ = f.call::<()>(());
-                SlintValue::Void
-            }));
+            let _ = this.0.set_callback(
+                &event,
+                Box::new(move |_args: &[UiValue]| {
+                    let _ = f.call::<()>(());
+                    UiValue::String(String::new())
+                }),
+            );
             Ok(())
         });
-        methods.add_method("call", |_, _, _: (String, Option<String>, Option<String>)| {
-            Ok(Value::Nil)
-        });
+        methods.add_method(
+            "call",
+            |_, _, _: (String, Option<String>, Option<String>)| Ok(Value::Nil),
+        );
         methods.add_method("run", |_, this, ()| {
             let _ = this.0.show();
-            let _ = slint_interpreter::run_event_loop();
+            let _ = beca_ui::host::run_event_loop();
             Ok(())
         });
         methods.add_method("show", |_, this, ()| {
             if let Err(e) = this.0.show() {
-                let _ = slint_interpreter::quit_event_loop();
+                beca_ui::host::quit_event_loop();
                 return Err(mlua::Error::RuntimeError(e));
             }
             Ok(())
@@ -735,17 +516,7 @@ fn install_ui(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     ui.set(
         "window",
         lua.create_function(|_, name: String| -> mlua::Result<GenericAppUserData> {
-            match name.as_str() {
-                "VoiceCaptureWindow" => {
-                    let app = beca_ui::ui_loader::create("VoiceCaptureWindow")
-                        .map_err(mlua::Error::RuntimeError)?;
-                    apply_theme_voice(&app);
-                    Ok(GenericAppUserData(GenericAppHandle(
-                        WindowInstance::Interpreter(app),
-                    )))
-                }
-                _ => Err(mlua::Error::RuntimeError(format!("unknown window: {name}"))),
-            }
+            Err(mlua::Error::RuntimeError(format!("unknown window: {name}")))
         })?,
     )?;
     ui.set(
@@ -797,14 +568,14 @@ fn install_ui(lua: &Lua, beca: &Table) -> mlua::Result<()> {
     ui.set(
         "run",
         lua.create_function(|_, ()| {
-            let _ = slint_interpreter::run_event_loop();
+            let _ = beca_ui::host::run_event_loop();
             Ok(())
         })?,
     )?;
     ui.set(
         "quit",
         lua.create_function(|_, ()| {
-            let _ = slint_interpreter::quit_event_loop();
+            beca_ui::host::quit_event_loop();
             Ok(())
         })?,
     )?;
@@ -903,7 +674,6 @@ pub fn install_beca_base(lua: &Lua) -> mlua::Result<mlua::Table> {
     lua.globals().set("beca", beca.clone())?;
 
     install_system(lua, &beca)?;
-    install_voice(lua, &beca)?;
     install_events(lua, &beca)?;
     install_runtime(lua, &beca)?;
     install_hyprland(lua, &beca)?;

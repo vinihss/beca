@@ -27,6 +27,7 @@ struct Shared {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 enum UiEvent {
     Show(NotificationItem),
     Replace(NotificationItem),
@@ -235,6 +236,7 @@ struct NotifyIface {
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl NotifyIface {
+    #[allow(clippy::too_many_arguments)]
     async fn notify(
         &self,
         app_name: String,
@@ -485,7 +487,7 @@ fn run_ui(
     let osd_margin_bottom = osd_cfg.margin_bottom;
     let (n_anchor, mt, mr, mb, ml) = anchor_from_str(&notifications_cfg.anchor, &notifications_cfg);
 
-    beca_ui::ui_loader::set_custom_event_loop(move || {
+    beca_ui::host::set_custom_event_loop(move || {
         beca_layer_shell::run_overlay_surfaces(vec![
             (
                 osd_window.clone(),
@@ -524,7 +526,7 @@ fn run_ui(
     let _pump_keep = pump;
     // _osd_hide_timer_cb is cloned into closure; keep container alive
     let _osd_keep = osd_hide_timer;
-    beca_ui::ui_loader::run_event_loop().map_err(|e| anyhow::anyhow!(e))
+    beca_ui::host::run_event_loop().map_err(|e| anyhow::anyhow!(e))
 }
 
 fn refresh_stack(stack: &NotificationStackWindow, state: &NotifyState) {

@@ -1,32 +1,16 @@
 {
-  "plugins": [
-    "/home/vinicius/raggai"
-  ],
-  "raggai": {
-    "domain": "beca",
-    "include": [
-      "beca",
-      "global"
-    ]
-  },
-  "mcp": {
-    "servers": {
-      "raggai": {
-        "type": "local",
-        "command": [
-          "bun",
-          "run",
-          "/home/vinicius/rag-ui/raggai/src/mcp.ts"
-        ],
-        "protocol": "legacy"
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "meugateway": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Meu Gateway",
+      "options": {
+        "baseURL": "https://exemplo.com"
       },
-      "figma": {
-        "type": "local",
-        "command": [
-          "npx",
-          "-y",
-          "@alvinindra/figma-mcp-rust@latest"
-        ]
+      "models": {
+        "meu-modelo": {
+          "name": "Meu Modelo"
+        }
       }
     }
   }

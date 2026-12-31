@@ -119,15 +119,13 @@ fn dispatch(module: &str, action: &str, args: &[String]) -> Result<()> {
             "show" => {
                 // Procura o plugin em diretórios externos registrados (ex: ~/beca-plugins/shortcuts/main.lua)
                 let script = find_plugin_script("shortcuts")?;
-                beca_core::lua::runner::run_script(&script, args)
+                beca_core::lua::runner::run_script_with(&script, args, beca_voice::install_lua)
             }
             "info" => {
                 println!("module: shortcuts (external plugin)");
                 Ok(())
             }
-            other => bail!(
-                "unknown shortcuts action: {other} (expected: show, info)"
-            ),
+            other => bail!("unknown shortcuts action: {other} (expected: show, info)"),
         },
         other => bail!(
             "unknown module: {other} (available: ai, alert, bar, launcher, notify, osd, shortcuts, voice)"
@@ -165,7 +163,7 @@ fn find_plugin_script(name: &str) -> anyhow::Result<String> {
     ];
 
     for path in &candidates {
-        if path.is_file() && path.to_string_lossy().len() > 0 {
+        if path.is_file() && !path.to_string_lossy().is_empty() {
             return Ok(path.to_string_lossy().to_string());
         }
     }

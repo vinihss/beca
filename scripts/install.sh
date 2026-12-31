@@ -25,15 +25,14 @@ install_bins() {
 }
 
 install_assets() {
-  # Seed XDG dirs and copy reference/default assets (UI/slint seeded at runtime by beca-ui loader,
-  # but we also install reference files for convenience)
+  # Seed XDG dirs and copy reference/default assets (UI windows are compiled in via Slint codegen).
   mkdir -p "$CONFIG_HOME/beca/scripts" "$CONFIG_HOME/beca/themes" "$CONFIG_HOME/beca/ui"
   # reference scripts
   if [ -f "$ROOT/scripts/launcher.lua" ]; then
     cp -n "$ROOT/scripts/launcher.lua" "$CONFIG_HOME/beca/scripts/launcher.lua" 2>/dev/null || true
   fi
-  if [ -f "$ROOT/crates/beca-ui/scripts/voice_behavior.luau" ]; then
-    cp -n "$ROOT/crates/beca-ui/scripts/voice_behavior.luau" "$CONFIG_HOME/beca/scripts/voice_behavior.luau" 2>/dev/null || true
+  if [ -f "$ROOT/crates/beca-voice/scripts/voice_behavior.luau" ]; then
+    cp -n "$ROOT/crates/beca-voice/scripts/voice_behavior.luau" "$CONFIG_HOME/beca/scripts/voice_behavior.luau" 2>/dev/null || true
   fi
   # schema examples as reference (do not overwrite user config)
   mkdir -p "$CONFIG_HOME/beca/schema"

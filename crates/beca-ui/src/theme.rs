@@ -1,7 +1,54 @@
 use slint::{Brush, Color};
-use slint_interpreter::{ComponentInstance, Value};
 
-use crate::voice::VoiceTheme;
+/// Tipos de configuração visual/textos da voz (contrato entre beca-core e o motor em beca-voice).
+#[derive(Clone, Debug, Default)]
+pub struct VoiceUiTexts {
+    pub status_recording: Option<String>,
+    pub status_transcribing: Option<String>,
+    pub status_responding: Option<String>,
+    pub status_speaking: Option<String>,
+}
+
+/// Tema visual da voz — cores, raio, modo escuro.
+/// Mantido em beca-ui como contrato de design system partilhado.
+#[derive(Clone, Debug)]
+pub struct VoiceTheme {
+    pub background: String,
+    pub text_main: String,
+    pub card_bg: String,
+    pub card_border: String,
+    pub surface: String,
+    pub surface_alt: String,
+    pub border: String,
+    pub text_strong: String,
+    pub accent: String,
+    pub accent_success: String,
+    pub accent_danger: String,
+    pub recording: String,
+    pub radius: f32,
+    pub dark_mode: bool,
+}
+
+impl Default for VoiceTheme {
+    fn default() -> Self {
+        Self {
+            background: "#141218".into(),
+            text_main: "#E6E0E9".into(),
+            card_bg: "#211F26".into(),
+            card_border: "#49454F".into(),
+            surface: "#211F26".into(),
+            surface_alt: "#2B2930".into(),
+            border: "#49454F".into(),
+            text_strong: "#E6E0E9".into(),
+            accent: "#D0BCFF".into(),
+            accent_success: "#4CAF50".into(),
+            accent_danger: "#F2B8B5".into(),
+            recording: "#F2B8B5".into(),
+            radius: 12.0,
+            dark_mode: true,
+        }
+    }
+}
 
 pub fn parse_color(hex: &str) -> Option<Color> {
     let h = hex.trim().trim_start_matches('#');
@@ -90,41 +137,28 @@ impl ThemeTokens {
         }
     }
 
-    pub fn apply_typed(&self, g: &crate::Theme) {
-        g.set_dark_mode(self.dark_mode);
-        g.set_radius(self.radius);
-        g.set_background(self.background);
-        g.set_text_main(self.text_main);
-        g.set_card_bg(self.card_bg);
-        g.set_card_border(self.card_border);
-        g.set_surface(self.surface.clone());
-        g.set_surface_alt(self.surface_alt.clone());
-        g.set_border(self.border.clone());
-        g.set_text_strong(self.text_strong.clone());
-        g.set_accent(self.accent.clone());
-        g.set_accent_success(self.accent_success.clone());
-        g.set_accent_danger(self.accent_danger.clone());
-        g.set_recording(self.recording.clone());
+    /// Color of a solid brush (configuration tokens accept brushes for legacy reasons).
+    fn solid(brush: &Brush) -> Color {
+        match brush {
+            Brush::SolidColor(color) => *color,
+            _ => Color::from_rgb_u8(0, 0, 0),
+        }
     }
 
-    pub fn apply_interpreter(&self, app: &ComponentInstance) {
-        let set = |name: &str, value: Value| {
-            let _ = app.set_global_property("Theme", name, value);
-        };
-        set("dark-mode", Value::Bool(self.dark_mode));
-        set("radius", Value::Number(self.radius as f64));
-        set("background", Value::Brush(self.background.into()));
-        set("text-main", Value::Brush(self.text_main.into()));
-        set("card-bg", Value::Brush(self.card_bg.into()));
-        set("card-border", Value::Brush(self.card_border.into()));
-        set("surface", Value::Brush(self.surface.clone()));
-        set("surface-alt", Value::Brush(self.surface_alt.clone()));
-        set("border", Value::Brush(self.border.clone()));
-        set("text-strong", Value::Brush(self.text_strong.clone()));
-        set("accent", Value::Brush(self.accent.clone()));
-        set("accent-success", Value::Brush(self.accent_success.clone()));
-        set("accent-danger", Value::Brush(self.accent_danger.clone()));
-        set("recording", Value::Brush(self.recording.clone()));
+    pub fn apply_typed(&self, g: &crate::Theme) {
+        g.set_dark_mode(self.dark_mode);
+        g.set_m3_shape_md(self.radius);
+        g.set_m3_surface(self.background);
+        g.set_m3_background(self.background);
+        g.set_m3_on_surface(self.text_main);
+        g.set_m3_on_background(self.text_main);
+        g.set_m3_on_primary(Self::solid(&self.text_strong));
+        g.set_m3_surface_container(self.card_bg);
+        g.set_m3_outline_variant(self.card_border);
+        g.set_m3_surface_container_high(Self::solid(&self.surface_alt));
+        g.set_m3_primary(Self::solid(&self.accent));
+        g.set_m3_success(Self::solid(&self.accent_success));
+        g.set_m3_error(Self::solid(&self.accent_danger));
     }
 }
 
@@ -154,13 +188,68 @@ mod tests {
 
     #[test]
     fn default_voice_theme_matches_default_tokens() {
-        let from_voice = ThemeTokens::from_voice_theme(&crate::voice::VoiceTheme::default());
+        let from_voice = ThemeTokens::from_voice_theme(&VoiceTheme::default());
         assert_eq!(from_voice, ThemeTokens::default());
+    }
+
+    /// UI colors must come from tokens in `ui/theme.slint`; no literal `#rrggbb`
+    /// is allowed in any other `.slint` file.
+    #[test]
+    fn no_hardcoded_hex_outside_theme_tokens() {
+        fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read ui dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    visit(&path, out);
+                } else if path.extension().is_some_and(|e| e == "slint") {
+                    out.push(path);
+                }
+            }
+        }
+
+        fn has_hex(text: &str) -> bool {
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'#' {
+                    let mut n = 0;
+                    while i + 1 + n < bytes.len() && bytes[i + 1 + n].is_ascii_hexdigit() {
+                        n += 1;
+                    }
+                    let boundary =
+                        i + 1 + n >= bytes.len() || !bytes[i + 1 + n].is_ascii_alphanumeric();
+                    if boundary && (n == 6 || n == 8) {
+                        return true;
+                    }
+                }
+                i += 1;
+            }
+            false
+        }
+
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let mut files = Vec::new();
+        visit(&ui_dir, &mut files);
+        let mut offenders = Vec::new();
+        for path in files {
+            let rel = path.strip_prefix(&ui_dir).expect("strip ui dir");
+            if rel == std::path::Path::new("theme.slint") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read slint file");
+            if has_hex(&text) {
+                offenders.push(rel.display().to_string());
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "hardcoded hex colors found outside theme.slint: {offenders:?}"
+        );
     }
 
     #[test]
     fn invalid_colors_fall_back_to_defaults() {
-        let t = crate::voice::VoiceTheme {
+        let t = VoiceTheme {
             accent: "garbage".into(),
             radius: 12.0,
             ..Default::default()

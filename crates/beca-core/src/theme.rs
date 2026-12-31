@@ -77,8 +77,8 @@ impl Default for ThemeMetrics {
 }
 
 impl Theme {
-    pub fn voice_theme(&self) -> beca_ui::voice::VoiceTheme {
-        beca_ui::voice::VoiceTheme {
+    pub fn voice_theme(&self) -> beca_ui::theme::VoiceTheme {
+        beca_ui::theme::VoiceTheme {
             background: self.colors.background.clone(),
             text_main: self.colors.text_main.clone(),
             card_bg: self.colors.card_bg.clone(),

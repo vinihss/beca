@@ -10,16 +10,6 @@ path = "src/lib.rs"
 
 [dependencies]
 slint.workspace = true
-slint-interpreter.workspace = true
-spin_on = "0.1"
-cpal.workspace = true
-clap.workspace = true
-hound.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-ureq.workspace = true
-mlua.workspace = true
-earshot = "1.2.2"
 
 [build-dependencies]
 slint-build.workspace = true

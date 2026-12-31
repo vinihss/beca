@@ -18,7 +18,9 @@ pub fn execute(cli: Cli) -> Result<()> {
             local,
             args,
         } => module::execute(&target, local, &args),
-        Commands::Run { script, args } => beca_core::lua::runner::run_script(&script, &args),
+        Commands::Run { script, args } => {
+            beca_core::lua::runner::run_script_with(&script, &args, beca_voice::install_lua)
+        }
         Commands::Config { action } => config::execute(action),
         Commands::Daemon => daemon::serve(),
         Commands::Ping => daemon::ping(),

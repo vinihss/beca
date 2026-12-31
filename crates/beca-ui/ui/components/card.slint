@@ -18,7 +18,7 @@ export component M3Card inherits Rectangle {
     border-width: root.variant == M3CardVariant.outlined ? 1px : 0px;
     border-color: Theme.m3-outline-variant;
     drop-shadow-blur: root.variant == M3CardVariant.elevated ? 3px : 0px;
-    drop-shadow-color: #00000040;
+    drop-shadow-color: Theme.m3-scrim.with-alpha(0.25);
 
     state-layer := Rectangle {
         border-radius: parent.border-radius;

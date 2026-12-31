@@ -1,25 +1,8 @@
 export global Theme {
     in-out property <bool> dark-mode: true;
-
-    // Legacy/baseline tokens (mapped to M3 purple baseline for compatibility)
-    in-out property <color> background: #141218;
-    in-out property <color> text-main: #E6E0E9;
-    in-out property <color> card-bg: #211F26;
-    in-out property <color> card-border: #49454F;
-
     in-out property <string> icon-font-family: "Material Symbols Outlined";
 
-    in-out property <brush> surface: #211F26;
-    in-out property <brush> surface-alt: #2B2930;
-    in-out property <brush> border: #49454F;
-    in-out property <brush> text-strong: #E6E0E9;
-    in-out property <brush> accent: #D0BCFF;
-    in-out property <brush> accent-success: #4CAF50;
-    in-out property <brush> accent-danger: #F2B8B5;
-    in-out property <brush> recording: #F2B8B5;
-    in-out property <length> radius: 12px;
-
-    // Material 3 color roles (dark scheme, purple baseline #6750A4)
+    // Material 3 color roles (dark scheme, purple baseline #6750A4) — source of truth.
     in-out property <color> m3-primary: #D0BCFF;
     in-out property <color> m3-on-primary: #381E72;
     in-out property <color> m3-primary-container: #4F378B;
@@ -53,6 +36,8 @@ export global Theme {
     in-out property <color> m3-inverse-on-surface: #322F35;
     in-out property <color> m3-inverse-primary: #6750A4;
     in-out property <color> m3-scrim: #000000;
+    // Extension: M3 has no success role; keep a dedicated semantic status color.
+    in-out property <color> m3-success: #4CAF50;
 
     // Workspace pills (bar): the workspace shown on the focused monitor.
     in-out property <color> workspace-focused: #8A5100;
@@ -71,4 +56,41 @@ export global Theme {
     in-out property <float> m3-state-focus: 0.10;
     in-out property <float> m3-state-pressed: 0.10;
     in-out property <float> m3-state-dragged: 0.16;
+
+    // Spacing scale (4dp grid)
+    in-out property <length> m3-space-xs: 4px;
+    in-out property <length> m3-space-sm: 8px;
+    in-out property <length> m3-space-md: 12px;
+    in-out property <length> m3-space-lg: 16px;
+    in-out property <length> m3-space-xl: 24px;
+
+    // Type scale (subset of M3 used on desktop)
+    in-out property <length> m3-type-label-sm: 11px;
+    in-out property <length> m3-type-label-md: 12px;
+    in-out property <length> m3-type-body-sm: 13px;
+    in-out property <length> m3-type-body-md: 14px;
+    in-out property <length> m3-type-title-md: 16px;
+    in-out property <length> m3-type-title-lg: 22px;
+    in-out property <length> m3-type-headline-sm: 24px;
+
+    // Motion durations
+    in-out property <duration> m3-motion-fast: 120ms;
+    in-out property <duration> m3-motion-base: 260ms;
+
+    // Legacy token aliases (deprecated: migrate to m3-* directly).
+    // Derived, read-only — kept so existing .slint (including dev UI overrides)
+    // keep compiling while the shell migrates.
+    out property <color> background: m3-surface;
+    out property <color> text-main: m3-on-surface;
+    out property <color> card-bg: m3-surface-container;
+    out property <color> card-border: m3-outline-variant;
+    out property <brush> surface: m3-surface-container;
+    out property <brush> surface-alt: m3-surface-container-high;
+    out property <brush> border: m3-outline-variant;
+    out property <brush> text-strong: m3-on-surface;
+    out property <brush> accent: m3-primary;
+    out property <brush> accent-success: m3-success;
+    out property <brush> accent-danger: m3-error;
+    out property <brush> recording: m3-error;
+    out property <length> radius: m3-shape-md;
 }
